@@ -1986,6 +1986,9 @@ _zr_kw = dict(n_grey_levels=256, tool=Tool(profile="Ball", diameter_mm=0.6),
               step_mm=0.3, stepdown_mm=1.0, max_depth=5.0, width_mm=12.0,
               height_mm=12.0, raster_dir="Horizontal", cut_direction="Climb",
               progress=_noop_progress)
+# result and accessible are stored as uint16 codes (unit_map), within one
+# code step of the values they stand for.
+_ZR_STEP = 1.0 / 65535
 _zr_full = compute_raster_toolpath(dome, **_zr_kw)
 _zr_full2 = compute_raster_toolpath(dome, z_range=(0.0, 1.0), **_zr_kw)
 check("Raster: full Z range gives the default path",
@@ -1996,9 +1999,9 @@ _zr_z = np.array([-p[2] for s in _zr_band.segments for p in s])
 check("Raster: no point is cut below the band's floor",
       _zr_z.size > 0 and _zr_z.max() <= 0.7 * 5.0 + 1e-6)
 check("Raster: the result stays above the band's floor",
-      float(_zr_band.result.max()) <= 0.7 + 1e-6)
+      float(_zr_band.result.max()) <= 0.7 + _ZR_STEP)
 check("Raster: accessible is capped at the band's floor",
-      float(_zr_band.accessible.max()) <= 0.7 + 1e-6)
+      float(_zr_band.accessible.max()) <= 0.7 + _ZR_STEP)
 _zr_cuts = [s for s in _zr_band.segments if len(s) > 1]
 _zr_deep = np.array([-p[2] for s in _zr_cuts for p in s])
 check("Raster: the passes cut only below the band's top (links aside)",
@@ -2012,7 +2015,7 @@ _zr_one_z = np.array([-p[2] for s in _zr_one.segments if len(s) > 1 for p in s])
 check("Raster: min == max cuts flat at that depth",
       _zr_one_z.size > 0 and np.mean(np.abs(_zr_one_z - 2.5) < 0.05) > 0.95
       and _zr_one.metadata['n_passes'] == 1
-      and float(_zr_one.result.max()) <= 0.5 + 1e-6)
+      and float(_zr_one.result.max()) <= 0.5 + _ZR_STEP)
 
 _zr_face = compute_raster_toolpath(dome, z_range=(0.0, 0.0), **_zr_kw)
 _zr_face_z = np.array([p[2] for s in _zr_face.segments for p in s])
@@ -2048,7 +2051,7 @@ _zca_one, _zca_one_lv = _contour_levels(z_range=(0.5, 0.5), adaptive_levels=True
 check("Contour (adaptive, Max step-down): min == max cuts that single level",
       len(_zca_one_lv) == 1 and abs(_zca_one_lv[0] - 0.5) < 1e-3)
 check("Contour: accessible is capped at the band's floor",
-      float(_zc_band.accessible.max()) <= 0.7 + 1e-6)
+      float(_zc_band.accessible.max()) <= 0.7 + _ZR_STEP)
 _zca_band, _zca_lv = _contour_levels(z_range=(0.3, 0.7), adaptive_levels=True,
                                      max_step_down_mm=0.4)
 check("Contour (adaptive, Max step-down): every cut lies in the band",

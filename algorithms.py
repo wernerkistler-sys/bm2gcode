@@ -4,6 +4,7 @@ from tool import Tool
 from toolpath import ToolPath
 from dressup import apply_tabs
 import tool_profile
+import unit_map
 
 
 def _two_opt_reorder(seg_entries, seg_exits, origin=(0.0, 0.0), max_passes=5,
@@ -350,6 +351,13 @@ def _vbit_cone_reach_check(tool, stepdown_mm):
     return None
 
 
+def _stored_surface(values, decoded, codes):
+    """*codes* when *values* is the very array decoded from them, passed on
+    unchanged, else *values*: a step's map then shares the erosion cache's
+    uint16 codes (unit_map) instead of encoding a copy of them."""
+    return codes if values is decoded else values
+
+
 def _find_compatible_vbit_erosion(erosion_cache, base_key, min_diameter_mm):
     """Search erosion_cache for a cached V-Bit achievable-depth surface with
     base_key's angle/max_depth/dims/extra_offset/source_visibility but a
@@ -359,7 +367,8 @@ def _find_compatible_vbit_erosion(erosion_cache, base_key, min_diameter_mm):
     with exactly min_diameter_mm, since _build_kernel's cone_reach_mm
     saturates at max_depth*tan_half once R_mm reaches that value — the
     kernel/footprint stop changing for any bigger diameter. Returns the
-    cached center_depth_contour array, or None if nothing qualifies.
+    cached center_depth_contour codes (unit_map), or None if nothing
+    qualifies.
 
     base_key : the (profile, diameter_mm, vbit_angle_deg, max_depth, ...)
                erosion_cache_key tuple for the CURRENT call, used to match
@@ -2927,8 +2936,14 @@ def compute_raster_toolpath(depth_map, n_grey_levels, tool,
                                    structure=structure).astype(np.float32)
         accessible_raster = np.clip(accessible_raster, 0.0, 1.0)
         progress(35, "Achievable depth surface computed.")
+        # Stored as uint16 codes and used as their decoded values, so a
+        # cache hit plans exactly as this computation does.
+        center_depth_contour_raster, accessible_raster = unit_map.encode(center_depth_contour_raster), unit_map.encode(accessible_raster)
         if erosion_cache is not None:
             erosion_cache[erosion_cache_key] = (center_depth_contour_raster, accessible_raster)
+    accessible_raster_codes = accessible_raster
+    center_depth_contour_raster = unit_map.decode(center_depth_contour_raster)
+    accessible_raster = accessible_raster_decoded = unit_map.decode(accessible_raster)
 
     if extra_offset_mm > 0.0:
         off_norm = extra_offset_mm / max_depth
@@ -3210,7 +3225,8 @@ def compute_raster_toolpath(depth_map, n_grey_levels, tool,
     toolpath = ToolPath(
         segments=simplified,
         result=raster_result,
-        accessible=accessible_raster,
+        accessible=_stored_surface(accessible_raster, accessible_raster_decoded,
+                                   accessible_raster_codes),
         metadata={
             'profile': tool.profile,
             'radius_mm': tool.diameter_mm / 2,
@@ -3686,7 +3702,8 @@ def compute_pocket_mask(depth_map, tool, px_per_mm, max_depth, target_z_mm,
     the achievable-depth surface by target_z_mm.
 
     Returns (pocket_mask, center_depth_contour_pocket, accessible_pocket,
-    target_z_norm, kernel_pocket, footprint_pocket).
+    target_z_norm, kernel_pocket, footprint_pocket), accessible_pocket as
+    the uint16 codes (unit_map) the erosion cache holds.
     """
     from grey_morphology import binary_erosion, grey_erosion, grey_dilation
     from skimage.morphology import disk
@@ -3719,8 +3736,12 @@ def compute_pocket_mask(depth_map, tool, px_per_mm, max_depth, target_z_mm,
                                    structure=structure).astype(np.float32)
         accessible_pocket = np.clip(accessible_pocket, 0.0, 1.0)
         progress(35, "Achievable depth surface computed.")
+        # Stored as uint16 codes and used as their decoded values, so a
+        # cache hit plans exactly as this computation does.
+        center_depth_contour_pocket, accessible_pocket = unit_map.encode(center_depth_contour_pocket), unit_map.encode(accessible_pocket)
         if erosion_cache is not None:
             erosion_cache[erosion_cache_key] = (center_depth_contour_pocket, accessible_pocket)
+    center_depth_contour_pocket = unit_map.decode(center_depth_contour_pocket)
 
     # ── Target-Z interior mask ──────────────────────────────────────────────
     progress(35, "Computing pocket interior mask…")
@@ -4116,8 +4137,12 @@ def level_clearing_surface(depth_map, tool, px_per_mm, max_depth,
                                            structure=structure).astype(np.float32),
                              0.0, 1.0)
         progress(35, "Achievable depth surface computed.")
+        # Stored as uint16 codes and used as their decoded values, so a
+        # cache hit plans exactly as this computation does.
+        center_depth = unit_map.encode(center_depth)
         if erosion_cache is not None:
-            erosion_cache[erosion_cache_key] = (center_depth, accessible)
+            erosion_cache[erosion_cache_key] = (center_depth, unit_map.encode(accessible))
+    center_depth = unit_map.decode(center_depth)
     if extra_offset_mm > 0.0:
         center_depth = np.clip(center_depth - extra_offset_mm / max_depth, 0.0, 1.0)
     return center_depth, kernel, footprint, kernel_plan, footprint_plan
@@ -4547,11 +4572,13 @@ def compute_vcarve_synth_achievable_depth(depth_map, tool, max_depth,
             footprint=footprint_synth_plan,
             structure=-kernel_synth_plan.astype(np.float64),
         ).astype(np.float32)
-        center_depth_contour_synth = np.clip(center_depth_contour_synth, 0.0, 1.0)
+        center_depth_contour_synth = unit_map.encode(
+            np.clip(center_depth_contour_synth, 0.0, 1.0))
         if erosion_cache is not None and erosion_cache_key is not None:
             synth_key = (tool.profile, synth_diam, *erosion_cache_key[2:])
             erosion_cache[synth_key] = (center_depth_contour_synth,
                                          center_depth_contour_synth)
+    center_depth_contour_synth = unit_map.decode(center_depth_contour_synth)
 
     if extra_offset_mm > 0.0:
         # Mirror Stage 2b's vertical stock-to-leave adjustment, applied
@@ -4744,8 +4771,14 @@ def compute_vcarve_toolpath(depth_map, n_grey_levels,
         ).astype(np.float32)
         accessible_vcarve = np.clip(accessible_vcarve, 0.0, 1.0)
         progress(35, "Achievable depth surface computed.")
+        # Stored as uint16 codes and used as their decoded values, so a
+        # cache hit plans exactly as this computation does.
+        center_depth_contour_vcarve, accessible_vcarve = unit_map.encode(center_depth_contour_vcarve), unit_map.encode(accessible_vcarve)
         if erosion_cache is not None:
             erosion_cache[erosion_cache_key] = (center_depth_contour_vcarve, accessible_vcarve)
+    accessible_vcarve_codes = accessible_vcarve
+    center_depth_contour_vcarve = unit_map.decode(center_depth_contour_vcarve)
+    accessible_vcarve = accessible_vcarve_decoded = unit_map.decode(accessible_vcarve)
 
     if extra_offset_mm > 0.0:
         off_norm = extra_offset_mm / max_depth
@@ -4774,7 +4807,8 @@ def compute_vcarve_toolpath(depth_map, n_grey_levels,
             segments=[],
             result=(previous_result.copy() if previous_result is not None
                     else np.zeros_like(depth_map, dtype=np.float32)),
-            accessible=accessible_vcarve,
+            accessible=_stored_surface(accessible_vcarve, accessible_vcarve_decoded,
+                                   accessible_vcarve_codes),
             metadata={'algorithm': _alg_name,
                       'vbit_angle_deg': tool.vbit_angle_deg,
                       'threshold_mm': threshold_mm,
@@ -5210,7 +5244,8 @@ def compute_vcarve_toolpath(depth_map, n_grey_levels,
         result=np.maximum(
             previous_result if previous_result is not None else 0.0,
             vcarve_result).astype(np.float32),
-        accessible=accessible_vcarve,
+        accessible=_stored_surface(accessible_vcarve, accessible_vcarve_decoded,
+                                   accessible_vcarve_codes),
         metadata={
             'algorithm':       _alg_name,
             'skeleton_mode':   skeleton_mode,
@@ -6046,8 +6081,14 @@ def compute_contour_toolpath(
                                            structure=structure).astype(np.float32)
         accessible_contour = np.clip(accessible_contour, 0.0, 1.0)
         progress(35, "Achievable depth surface computed.")
+        # Stored as uint16 codes and used as their decoded values, so a
+        # cache hit plans exactly as this computation does.
+        center_depth_contour, accessible_contour = unit_map.encode(center_depth_contour), unit_map.encode(accessible_contour)
         if erosion_cache is not None:
             erosion_cache[erosion_cache_key] = (center_depth_contour, accessible_contour)
+    accessible_contour_codes = accessible_contour
+    center_depth_contour = unit_map.decode(center_depth_contour)
+    accessible_contour = accessible_contour_decoded = unit_map.decode(accessible_contour)
 
     if extra_offset_mm > 0.0:
         off_norm = extra_offset_mm / max_depth
@@ -6196,7 +6237,8 @@ def compute_contour_toolpath(
         segments=all_segments,
         result=result,
         accessible=(np.minimum(accessible_contour, z_hi) if z_hi < 1.0
-                    else accessible_contour),
+                    else _stored_surface(accessible_contour, accessible_contour_decoded,
+                                         accessible_contour_codes)),
         metadata={
             'algorithm':       'Contour',
             'z_range':         (z_lo, z_hi),

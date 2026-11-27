@@ -130,8 +130,12 @@ elapsed = time.perf_counter() - t0
 stop[0] = True
 cur, peak = tracemalloc.get_traced_memory()
 rss = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - base_rss) * rss_unit
-kept = sum(getattr(out, f).nbytes for f in ("result", "accessible", "alpha", "undercut_reach")
-           if isinstance(getattr(out, f, None), np.ndarray))
+# The maps a ToolPath stores: result/accessible/alpha as uint16 codes (their
+# *_u16 attributes; reading the plain names decodes a float32 copy).
+kept = sum(a.nbytes for a in (getattr(out, f, None)
+                              for f in ("result_u16", "accessible_u16", "alpha_u16",
+                                        "undercut_reach"))
+           if isinstance(a, np.ndarray))
 label = case + (" (one worker)" if "one-worker" in flags else "")
 print(f"{label:28s} {N}x{N}  peak traced {peak / px:6.1f} B/px  peak RSS {rss / px:6.1f} B/px  "
       f"held {cur / px:5.1f} B/px  toolpath arrays {kept / px:4.1f} B/px  {elapsed:5.1f} s",

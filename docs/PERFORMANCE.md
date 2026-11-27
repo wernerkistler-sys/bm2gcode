@@ -862,6 +862,47 @@ Ordered by expected payoff.
     measured) or in memory-mapped temporary files the operating system can
     page out. Trade-off: toolpaths change by sub-micron amounts, so outputs
     are no longer bit-identical with earlier ones.
+
+    The uint16 part was done on 2026-11-27 (`unit_map.py`); compression and
+    memory-mapped files were not. STL heights and composites are continuous
+    float32, not 65,536 discrete levels, and the tool-centre surfaces and
+    the grey morphology need values outside [0, 1] (negative erosions,
+    structures above 1), so only storage is uint16; computation stays
+    float32. A step's `result`, `accessible` and `alpha` and the erosion
+    cache's surfaces (except Undercut's unclipped tool-centre surface) are
+    stored as codes and decoded where read. Each erosion-cache site plans
+    with the decoded values whether or not a cache is passed, so a hit, a
+    miss and no cache give the same path, and a step's `accessible` shares
+    the cached codes where it is passed on unchanged. At 4 Mpx a step holds
+    4 B/px less (Cutout 6 B/px less); peaks are unchanged. uint16 does not
+    speed up morphology: a flat 121 px minimum filter over 16 Mpx took
+    236 ms against 249 ms in float32.
+
+    **Comparison with the old code**, on a seven-step chain (Level Clearing,
+    Raster, Contour, Pocket, V-carve, Cutout, Raster again; 600×600 px at
+    10 px/mm, 10 mm max depth, each step reading the previous result, one
+    shared erosion cache), measured as each point's distance to the other
+    path's line and as result-map pixels differing by more than 10 µm.
+    Where the path structure stays the same, points move by at most
+    0.08 µm. Elsewhere the differences come from decisions inside the
+    algorithms that any perturbation flips: RDP keeping a neighbouring
+    vertex within its one-pixel tolerance, V-carve's medial axis, and the
+    removal simulation's rounding ties at steep walls (a 0.1 µm shift moved
+    one sample into the next pixel and changed the simulated depth there by
+    0.6 mm). The old code with its depth map perturbed by ±0.076 µm (half a
+    code step) differs from itself by the same amount:
+
+    | 256 grey levels | uint16 storage | old code, ±0.076 µm noise | old code, ±0.001 µm noise |
+    |---|---|---|---|
+    | Raster: max deviation / points > 5 µm | 93 µm / 1.2 % | 76 µm / 1.7 % | 76 µm / 0.7 % |
+    | Contour | 93 µm / 1.6 % | 296 µm / 1.8 % | 0 |
+    | V-carve | 353 µm / 15 % | 353 µm / 15 % | 152 µm / 13 % |
+    | Result pixels off by > 10 µm | 0.4–0.7 % | 0.8–1.3 % | 0.1–0.5 % |
+
+    With 65,536 grey levels (STL sources, whose tolerances are half a code
+    step) the picture is the same. V-carve's figures include run-to-run
+    randomness: `medial_axis` broke ties at random until it was given a
+    fixed seed.
 11. **Level Clearing: keep each region's cropped mask instead of a full
     label array per level.** Removes the cost that grows with the number of
     levels (43.5 B/px at 11 levels). Small and local, with identical output.

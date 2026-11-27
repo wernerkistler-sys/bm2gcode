@@ -4452,6 +4452,9 @@ class GCodeGeneratorApp:
         # memory is short.
         self._erosion_cache.make_room(depth_map.size * STEP_PEAK_BYTES_PER_PX.get(
             ALGORITHM_FAMILY[algorithm], STEP_PEAK_BYTES_PER_PX_DEFAULT))
+        # The previous step's maps, decoded once (ToolPath stores uint16 codes).
+        prev_result     = prev_tp.result     if prev_tp is not None else None
+        prev_accessible = prev_tp.accessible if prev_tp is not None else None
 
         tool = params['tool']
         erosion_cache_key = self._erosion_cache_key(params)
@@ -4463,16 +4466,16 @@ class GCodeGeneratorApp:
                                          if prior_depth_map is not None else None)
                 subtract_unaccessible = False
             elif gating_mode == "Residual from prior step":
-                prior_reference       = prev_tp.result    if prev_tp is not None else None
+                prior_reference       = prev_result
                 subtract_unaccessible = False
             elif gating_mode == "Inaccessible by prior tool":
-                prior_reference       = prev_tp.accessible if prev_tp is not None else None
+                prior_reference       = prev_accessible
                 subtract_unaccessible = False
             elif gating_mode == "Reachable residual":
-                prior_reference       = prev_tp.result    if prev_tp is not None else None
+                prior_reference       = prev_result
                 subtract_unaccessible = True
             elif gating_mode == "Reachable inaccessible":
-                prior_reference       = prev_tp.accessible if prev_tp is not None else None
+                prior_reference       = prev_accessible
                 subtract_unaccessible = True
             else:
                 prior_reference       = None
@@ -4483,7 +4486,7 @@ class GCodeGeneratorApp:
                 tool                  = params['tool'],
                 prior_reference       = prior_reference,
                 subtract_unaccessible = subtract_unaccessible,
-                previous_result       = prev_tp.result if prev_tp is not None else None,
+                previous_result       = prev_result,
                 max_depth            = params['max_depth'],
                 width_mm             = params['eff_width_mm'],
                 height_mm            = params['eff_height_mm'],
@@ -4518,7 +4521,7 @@ class GCodeGeneratorApp:
                 height_mm        = params['eff_height_mm'],
                 origin           = params['origin'],
                 feed_rate        = params['feed_rate'],
-                previous_result  = prev_tp.result if prev_tp is not None else None,
+                previous_result  = prev_result,
                 z_safe           = self._settings['z_safe'],
                 feed_rapid       = self._settings['feed_rapid'],
                 cut_direction    = params['cut_direction'],
@@ -4543,8 +4546,8 @@ class GCodeGeneratorApp:
                 height_mm        = params['eff_height_mm'],
                 origin           = params['origin'],
                 feed_rate        = params['feed_rate'],
-                prior_accessible = prev_tp.accessible if prev_tp is not None else None,
-                previous_result  = prev_tp.result     if prev_tp is not None else None,
+                prior_accessible = prev_accessible,
+                previous_result  = prev_result,
                 progress         = progress_fn,
                 adaptive_levels  = params['contour_adaptive'],
                 lateral_tol_mm   = params['contour_lateral_tol'],
@@ -4591,8 +4594,8 @@ class GCodeGeneratorApp:
                     threshold_mm       = params['threshold_mm'],
                     boundary_offset_mm = params['cutout_extra_offset_mm'],
                     cut_direction      = params['cut_direction'],
-                    prior_accessible   = prev_tp.accessible if prev_tp is not None else None,
-                    previous_result    = prev_tp.result     if prev_tp is not None else None,
+                    prior_accessible   = prev_accessible,
+                    previous_result    = prev_result,
                     previous_alpha     = prev_tp.alpha      if prev_tp is not None else None,
                     progress           = progress_fn,
                 )
@@ -4630,8 +4633,8 @@ class GCodeGeneratorApp:
                 spacing_mm         = params['reghole_spacing_mm'],
                 cut_direction      = params['cut_direction'],
                 max_depth          = params['max_depth'],
-                prior_accessible   = prev_tp.accessible if prev_tp is not None else None,
-                previous_result    = prev_tp.result     if prev_tp is not None else None,
+                prior_accessible   = prev_accessible,
+                previous_result    = prev_result,
                 previous_alpha     = prev_tp.alpha      if prev_tp is not None else None,
                 progress           = progress_fn,
             )
@@ -4648,7 +4651,7 @@ class GCodeGeneratorApp:
                 raster_dir        = params['raster_dir'],
                 origin            = params['origin'],
                 feed_rate         = params['feed_rate'],
-                previous_result   = prev_tp.result if prev_tp is not None else None,
+                previous_result   = prev_result,
                 raster_offset_pct = params['raster_offset_pct'],
                 cut_direction     = params['cut_direction'],
                 max_step_down_mm  = params['max_step_down_mm'],
@@ -4709,7 +4712,7 @@ class GCodeGeneratorApp:
                 raster_dir            = params['raster_dir'],
                 target_z_mm           = params['pocket_target_z_mm'],
                 origin                = params['origin'],
-                previous_result       = prev_tp.result if prev_tp is not None else None,
+                previous_result       = prev_result,
                 raster_offset_pct = params['raster_offset_pct'],
                 feed_rate         = params['feed_rate'],
                 cut_direction     = params['cut_direction'],
@@ -4727,16 +4730,16 @@ class GCodeGeneratorApp:
                                          if prior_depth_map is not None else None)
                 subtract_unaccessible = False
             elif gating_mode == "Residual from prior step":
-                prior_reference       = prev_tp.result    if prev_tp is not None else None
+                prior_reference       = prev_result
                 subtract_unaccessible = False
             elif gating_mode == "Inaccessible by prior tool":
-                prior_reference       = prev_tp.accessible if prev_tp is not None else None
+                prior_reference       = prev_accessible
                 subtract_unaccessible = False
             elif gating_mode == "Reachable residual":
-                prior_reference       = prev_tp.result    if prev_tp is not None else None
+                prior_reference       = prev_result
                 subtract_unaccessible = True
             elif gating_mode == "Reachable inaccessible":
-                prior_reference       = prev_tp.accessible if prev_tp is not None else None
+                prior_reference       = prev_accessible
                 subtract_unaccessible = True
             else:
                 prior_reference       = None
@@ -4760,7 +4763,7 @@ class GCodeGeneratorApp:
                 raster_dir            = params['raster_dir'],
                 origin                = params['origin'],
                 work_surface_tol      = params['work_surface_tol'],
-                previous_result       = prev_tp.result if prev_tp is not None else None,
+                previous_result       = prev_result,
                 prior_reference       = prior_reference,
                 subtract_unaccessible = subtract_unaccessible,
                 raster_offset_pct = params['raster_offset_pct'],
@@ -5089,7 +5092,7 @@ class GCodeGeneratorApp:
         has_prev_result = (idx > 0
                            and idx - 1 < len(self.toolpaths)
                            and self.toolpaths[idx - 1] is not None
-                           and self.toolpaths[idx - 1].result is not None)
+                           and self.toolpaths[idx - 1].result_u16 is not None)
         available_modes = [
             m for m in DISPLAY_MODES
             if not (m == DISPLAY_PROC_MASK  and not has_step)
@@ -5104,7 +5107,7 @@ class GCodeGeneratorApp:
                 and idx > 0
                 and idx - 1 < len(self.toolpaths)
                 and self.toolpaths[idx - 1] is not None
-                and self.toolpaths[idx - 1].accessible is not None
+                and self.toolpaths[idx - 1].accessible_u16 is not None
             ))
         ]
         for m in DISPLAY_MODES:
@@ -5645,13 +5648,13 @@ class GCodeGeneratorApp:
         """
         if 0 <= idx < len(self.toolpaths):
             tp = self.toolpaths[idx]
-            if tp is not None and tp.accessible is not None:
+            if tp is not None and tp.accessible_u16 is not None:
                 return tp.accessible
         # Fall back to the prior step's accessible
         prior = idx - 1
         if 0 <= prior < len(self.toolpaths):
             tp = self.toolpaths[prior]
-            if tp is not None and tp.accessible is not None:
+            if tp is not None and tp.accessible_u16 is not None:
                 return tp.accessible
         return None
 
@@ -5853,7 +5856,7 @@ class GCodeGeneratorApp:
         if mode == DISPLAY_STEP_RES:
             tp = (self.toolpaths[step_idx]
                   if 0 <= step_idx < len(self.toolpaths) else None)
-            if tp is not None and tp.result is not None:
+            if tp is not None and tp.result_u16 is not None:
                 depth_map, _ = self._get_depth_map()
                 # Unclipped, like the other diff views (DISPLAY_DIFF_RES_UNCUT
                 # etc.) -- clipping negative values to 0 would make an
@@ -5872,7 +5875,7 @@ class GCodeGeneratorApp:
         elif mode == DISPLAY_STEP_RESULT:
             tp = (self.toolpaths[step_idx]
                   if 0 <= step_idx < len(self.toolpaths) else None)
-            if tp is not None and tp.result is not None:
+            if tp is not None and tp.result_u16 is not None:
                 img   = tp.result
                 # Invert so that deeper cuts appear darker when z=0 is white
                 cmap  = "gray_r" if self.surface.get() == "white" else "gray"
@@ -5883,7 +5886,7 @@ class GCodeGeneratorApp:
                 # are physically cut through (a real hole) -- render those
                 # fully transparent so the axes' hole-indicator facecolor
                 # (set below, at the imshow call) shows through instead.
-                if tp.alpha is not None:
+                if tp.alpha_u16 is not None:
                     img_alpha = tp.alpha
             else:
                 mode  = DISPLAY_ORIGINAL   # fall through to original
@@ -5948,7 +5951,7 @@ class GCodeGeneratorApp:
                         self.toolpaths[prior_idx].result
                         if (0 <= prior_idx < len(self.toolpaths)
                             and self.toolpaths[prior_idx] is not None
-                            and self.toolpaths[prior_idx].result is not None)
+                            and self.toolpaths[prior_idx].result_u16 is not None)
                         else None
                     )
                     ref = (np.clip(depth_map - prior_result, 0.0, 1.0)
@@ -5958,7 +5961,7 @@ class GCodeGeneratorApp:
                         self.toolpaths[prior_idx].result
                         if (0 <= prior_idx < len(self.toolpaths)
                             and self.toolpaths[prior_idx] is not None
-                            and self.toolpaths[prior_idx].result is not None)
+                            and self.toolpaths[prior_idx].result_u16 is not None)
                         else None
                     )
                     ref = (np.clip(accessible - prior_result, 0.0, 1.0)
@@ -5969,7 +5972,7 @@ class GCodeGeneratorApp:
                         self.toolpaths[prior_idx].accessible
                         if (0 <= prior_idx < len(self.toolpaths)
                             and self.toolpaths[prior_idx] is not None
-                            and self.toolpaths[prior_idx].accessible is not None)
+                            and self.toolpaths[prior_idx].accessible_u16 is not None)
                         else None
                     )
                     ref = (np.clip(accessible - prior_acc, 0.0, 1.0)
@@ -6081,7 +6084,7 @@ class GCodeGeneratorApp:
             prev_tp    = (self.toolpaths[prev_idx]
                           if 0 <= prev_idx < len(self.toolpaths) else None)
             if (accessible is not None and prev_tp is not None
-                    and prev_tp.result is not None):
+                    and prev_tp.result_u16 is not None):
                 # (depth_map − prev_tp.result) − (depth_map − accessible) = accessible − prev_tp.result
                 # positive → current tool can access material the prior step left behind
                 # negative → current tool also cannot reach that region
@@ -6098,7 +6101,7 @@ class GCodeGeneratorApp:
             prev_tp    = (self.toolpaths[prev_idx]
                           if 0 <= prev_idx < len(self.toolpaths) else None)
             if (accessible is not None and prev_tp is not None
-                    and prev_tp.accessible is not None):
+                    and prev_tp.accessible_u16 is not None):
                 # accessible − prev_tp.accessible:
                 # positive → current tool can access material the prior tool couldn't
                 # negative → current tool is more restricted than the prior tool

@@ -3,6 +3,7 @@ import numpy as np
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
+import unit_map
 from dressup import (generate_ramp, generate_plunge_ramp, leading_plunge_end,
                      compute_backoff_path, generate_corner_arc)
 
@@ -85,14 +86,20 @@ class ToolPath:
     # rate (no retract); a gap triggers retract → rapid → plunge.
     segments: List[List[Tuple[float, float, float]]] = field(default_factory=list)
 
-    # 2-D float32 array (same shape as depth_map, values in [0, 1]): cumulative
+    # result, accessible and alpha are stored as uint16 codes (unit_map) and
+    # read as float32 arrays: assigning one encodes it (an array of uint16
+    # codes is kept as it is), reading it decodes a new float32 array each
+    # time. result_u16, accessible_u16 and alpha_u16 are the stored codes,
+    # for a None check or to share them without decoding.
+
+    # 2-D array (same shape as depth_map, values in [0, 1]): cumulative
     # depth achieved across all passes up to and including this one, in the same
     # normalised depth units as depth_map (1.0 = max_depth mm).  Equals
     # depth_map minus the remaining material.  Pass depth_map − result as
     # `prior_residual` / `work_surface` to the next compute_*_toolpath call.
     result: np.ndarray = None
 
-    # 2-D float32 array (same shape as depth_map, values in [0, 1]): the
+    # 2-D array (same shape as depth_map, values in [0, 1]): the
     # theoretical depth limit the tool can reach at each pixel given its geometry,
     # computed via grey-erosion of depth_map (Stage 2).  Equivalent to what the
     # tool would achieve with infinitely dense raster lines.  Used as the per-pixel
@@ -100,7 +107,7 @@ class ToolPath:
     # V-carve passes.
     accessible: np.ndarray = None
 
-    # 2-D float32 array (same shape as depth_map), populated only by the
+    # 2-D array (same shape as depth_map), populated only by the
     # Cutout algorithm: 1.0 = material still present, 0.0 = physically cut
     # all the way through the stock (a real hole).  None (the default, and
     # what every other algorithm leaves it as) means no step has flagged any
@@ -505,3 +512,33 @@ class ToolPath:
                     lines.append(f"G1 X{x:.3f} Y{y:.3f} Z{z:.3f} F{f}")
 
         return "\n".join(lines)
+
+
+def _unit_map_property(name):
+    """The ToolPath property *name*: stored as uint16 codes in
+    '<name>_u16', read as float32 (see unit_map)."""
+    codes = name + "_u16"
+
+    def get(self):
+        stored = self.__dict__.get(codes)
+        return None if stored is None else unit_map.decode(stored)
+
+    def set(self, value):
+        if isinstance(value, property):      # the dataclass default
+            value = None
+        self.__dict__[codes] = None if value is None else unit_map.encode(value)
+
+    return property(get, set)
+
+
+def _codes_property(name):
+    """The stored uint16 codes of the ToolPath map *name*, or None."""
+    return property(lambda self: self.__dict__.get(name + "_u16"))
+
+
+for _name in ("result", "accessible", "alpha"):
+    setattr(ToolPath, _name, _unit_map_property(_name))
+    setattr(ToolPath, _name + "_u16", _codes_property(_name))
+del _name
+
+

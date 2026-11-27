@@ -19,6 +19,7 @@ import numpy as np
 
 from tool import Tool, UNDERCUT_PROFILES, undercut_geometry_error
 from toolpath import ToolPath
+import unit_map
 
 SKY  = -2.0e6   # ceiling of a column with nothing overhead
 NECK = 1.0e6    # tool top over the neck: the neck runs up without end
@@ -538,7 +539,8 @@ def compute_undercut_toolpath(
     from grey_morphology import (banded_grey_dilation, banded_grey_erosion,
                                  grey_dilation, grey_erosion)
     from skimage.measure import find_contours
-    from algorithms import _build_kernel, _retract_breakeven_mm, band_levels, check_z_range
+    from algorithms import (_build_kernel, _retract_breakeven_mm, _stored_surface,
+                            band_levels, check_z_range)
 
     if progress is None:
         progress = lambda pct, msg: None
@@ -609,11 +611,17 @@ def compute_undercut_toolpath(
         center25 = grey_erosion(depth32, footprint=fp, structure=-lo)
         center_real = grey_erosion(depth32, footprint=real_fp,
                                    structure=-real_kernel.astype(np.float64))
-        accessible = np.clip(grey_dilation(
+        # accessible is stored as uint16 codes (unit_map) and used as their
+        # decoded values, so a cache hit gives the same step; center25 is
+        # compared with the gaps' depths at the half-grey-level tolerance
+        # and stays float32.
+        accessible = unit_map.encode(np.clip(grey_dilation(
             np.clip(center_real, 0.0, 1.0), footprint=real_fp,
-            structure=-real_kernel.astype(np.float64)), 0.0, 1.0).astype(np.float32)
+            structure=-real_kernel.astype(np.float64)), 0.0, 1.0))
         if erosion_cache is not None:
             erosion_cache[cache_key] = (center25, accessible)
+    accessible_codes = accessible
+    accessible = accessible_decoded = unit_map.decode(accessible)
     shank = _shank_limit(depth_map, tool, px_per_mm, max_depth, extra_offset_mm)
     sky_limit = center25 if shank is None else np.minimum(center25, shank)
     # A Lollipop's underside rises up to R above its tip, so a column at the
@@ -900,7 +908,8 @@ def compute_undercut_toolpath(
     progress(100, f"Undercut: {len(segments)} chain{'s' if len(segments) != 1 else ''} "
                   f"on {n_cut_levels} level{'s' if n_cut_levels != 1 else ''}.")
     return ToolPath(
-        segments=segments, result=result, accessible=accessible,
+        segments=segments, result=result,
+        accessible=_stored_surface(accessible, accessible_decoded, accessible_codes),
         undercut_reach=reach,
         metadata={
             'algorithm':       'Undercut',
