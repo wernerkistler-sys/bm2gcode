@@ -839,8 +839,16 @@ Ordered by expected payoff.
    for Undercut, if a 0.1 mm grid is acceptable (~16× less morphology per
    halving of px/mm).
 9. **Draw views at screen resolution** (see
-   [Memory across the app](#memory-across-the-app-at-100-mpx)). The largest
-   single win, contained in `app.py`'s view code. Hand matplotlib only the
+   [Memory across the app](#memory-across-the-app-at-100-mpx)). Done on
+   2026-11-27 (`view_raster.py`): the axes stay in canvas pixels, and only
+   the visible area plus a quarter on each side is drawn, as block means at
+   about screen resolution, refreshed when zoom, pan or resize pause. In the
+   real app on a 16 Mpx canvas, a redraw went from 69–77 B/px peak (128–136
+   shaded) to 3–12 B/px, what stays held while shown from 4–28 B/px to
+   0.1–5 B/px (the full-size array the mode itself builds, which the
+   coordinate readout reads), and a shaded redraw from 1.3 s to 0.14 s. The
+   shading and the matplotlib draw of a zoomed-in view take about 100 MB,
+   bounded by the screen, not the canvas. The original analysis: Hand matplotlib only the
    visible part of the canvas, reduced to the viewport's pixel count (a few
    Mpx at most), and redraw it on zoom or pan. Shading and the overhang
    overlay are then computed on that small image too. This removes the

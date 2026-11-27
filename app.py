@@ -11,6 +11,7 @@ import matplotlib.colors as mcolors
 import matplotlib.image as mpimg
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.patches import Rectangle
 import numpy as np
 import threading
 import weakref
@@ -66,6 +67,7 @@ from algorithms import (compute_raster_toolpath, compute_vcarve_toolpath,
 from tool import Tool, UNDERCUT_PROFILES
 from erosion_cache import ErosionCache
 import staleness
+import view_raster
 from undercut import compute_undercut_toolpath
 from tool_library import (ToolLibrary, cutting_for, step_values_from, sync_state,
                           update_cutting_from_step, tool_from_step, format_value,
@@ -183,6 +185,13 @@ class GCodeGeneratorApp:
 
         # Currently rendered 2D array (used for hover coordinate readout)
         self._displayed_array = None
+        # What the 2D view draws (see _refresh_view_raster): the full-size
+        # arrays and how to colour them, the AxesImages they're drawn into,
+        # the raster window last drawn, and the pending refresh.
+        self._view_src = None
+        self._view_images = ()
+        self._view_drawn = None
+        self._view_refresh_id = None
 
         self._build_menu()
         self._build_layout()
@@ -2210,6 +2219,10 @@ class GCodeGeneratorApp:
                 self.mpl_canvas.resize(event)
             self._mpl_resize_after_id = tk_widget.after(120, _apply)
         tk_widget.bind("<Configure>", _on_mpl_configure)
+
+        # The 2D view's raster follows the axes' size in screen pixels.
+        self.mpl_canvas.mpl_connect("resize_event",
+                                    lambda event: self._schedule_view_refresh())
 
         # ── Zoom (scroll wheel) and pan (middle-button drag) ──────────
         self.mpl_canvas.mpl_connect("scroll_event",         self._on_scroll)
@@ -5129,13 +5142,13 @@ class GCodeGeneratorApp:
         return -1 if mode in (DISPLAY_ORIGINAL, DISPLAY_STEP_RESULT,
                               DISPLAY_STEP_ACCESSIBLE) else 1
 
-    def _apply_shading(self, img, mode, cmap, vmin, vmax, step_idx):
-        """RGB hillshade of *img*, tinted with its own cmap/vmin/vmax (so
-        colors match the unshaded view exactly) and lit using a physically-
-        scaled elevation, with vertical exaggeration auto-scaled from max cut
-        depth vs. canvas footprint -- real-world relief carving is typically
-        only a few mm deep on a canvas tens of cm wide, so true-to-scale
-        shading would look flat.
+    def _shading_params(self, img, mode, step_idx):
+        """How _shade lights the view of *img* (full size): the elevation
+        array (full size), the factor turning its values into mm, the canvas
+        pixel size dx/dy in mm, and the vertical exaggeration, auto-scaled
+        from max cut depth vs. canvas footprint -- real-world relief carving
+        is typically only a few mm deep on a canvas tens of cm wide, so
+        true-to-scale shading would look flat.
         """
         try:
             step   = self.steps[step_idx] if 0 <= step_idx < len(self.steps) else None
@@ -5147,10 +5160,6 @@ class GCodeGeneratorApp:
             max_depth, eff_width_mm, eff_height_mm = 5.0, float(self.width_mm.get()), float(self.height_mm.get())
 
         H, W = img.shape
-        cmap_obj = cmap if isinstance(cmap, mcolors.Colormap) else plt.get_cmap(cmap)
-        norm = mcolors.Normalize(vmin=vmin, vmax=vmax)
-        base_rgb = cmap_obj(norm(img))[..., :3]
-
         # img itself is what to colour, but for DISPLAY_ORIGINAL it's the raw
         # composite (self.current_image), whose polarity flips with the
         # white/black "surface" setting -- unlike every other mode's img,
@@ -5158,15 +5167,30 @@ class GCodeGeneratorApp:
         # _elevation_sign assumes, so elevation must come from the canonical
         # depth map instead (same fix _update_coord_display already applies).
         elevation_img = self._get_depth_map()[0] if mode == DISPLAY_ORIGINAL else img
-        elevation_mm = self._elevation_sign(mode) * elevation_img.astype(np.float64) * max_depth
-        dx = eff_width_mm  / W
-        dy = eff_height_mm / H
+        if elevation_img.shape != img.shape:
+            elevation_img = img
         span_mm = min(eff_width_mm, eff_height_mm)
         vert_exag = float(np.clip(span_mm * 0.15 / max_depth, 1.0, 50.0)) if max_depth > 0 else 1.0
+        return {'elevation': elevation_img,
+                'to_mm': self._elevation_sign(mode) * max_depth,
+                'dx': eff_width_mm / W, 'dy': eff_height_mm / H,
+                'vert_exag': vert_exag}
 
+    @staticmethod
+    def _shade(values, elevation, cmap, vmin, vmax, shading, f):
+        """RGB hillshade of the drawn raster *values*, tinted with its own
+        cmap/vmin/vmax (so colors match the unshaded view exactly) and lit
+        from *elevation*, the same raster's elevation values, per
+        _shading_params *shading*; each drawn pixel is a block of f x f
+        canvas pixels."""
+        cmap_obj = cmap if isinstance(cmap, mcolors.Colormap) else plt.get_cmap(cmap)
+        norm = mcolors.Normalize(vmin=vmin, vmax=vmax)
+        base_rgb = cmap_obj(norm(values))[..., :3]
+        elevation_mm = elevation.astype(np.float64) * shading['to_mm']
         ls = mcolors.LightSource(azdeg=315, altdeg=45)
         return ls.shade_rgb(base_rgb, elevation_mm, blend_mode="soft",
-                            vert_exag=vert_exag, dx=dx, dy=dy)
+                            vert_exag=shading['vert_exag'],
+                            dx=shading['dx'] * f, dy=shading['dy'] * f)
 
     def _margin_pad_px(self, H, W):
         """(pad_y, pad_x): the stock margin in pixels on each side of an
@@ -5397,13 +5421,14 @@ class GCodeGeneratorApp:
         return reach
 
     def _overlay_overhangs(self, img, mode, step_idx):
-        """Shade the overhangs of the visible STL sources over the Original
-        or Step Result view: amber where every gap reaches full depth (open
-        bottom, reachable from the back), magenta where a gap is enclosed by
-        the source, blue where computed Undercut steps reach. Returns the title
-        suffix to append, or ''."""
+        """The overhangs of the visible STL sources to shade over the
+        Original or Step Result view: amber where every gap reaches full
+        depth (open bottom, reachable from the back), magenta where a gap is
+        enclosed by the source, blue where computed Undercut steps reach.
+        Returns (title suffix or '', the full-size (open_bottom, closed,
+        reached) masks or None); _refresh_view_raster draws them."""
         if not self.show_overhangs_var.get():
-            return ""
+            return "", None
         if mode == DISPLAY_ORIGINAL:
             step = self._current_step()
             visibility = step['source_visibility'] if step is not None else None
@@ -5413,31 +5438,29 @@ class GCodeGeneratorApp:
             visibility = step.get('source_visibility')
             depth_map, _ = self._get_depth_map_for_step(step)
         else:
-            return ""
+            return "", None
         if depth_map.shape != img.shape[:2]:
-            return ""
+            return "", None
         masks = self._overhang_masks(visibility, depth_map)
         if masks is None:
-            return ""
+            return "", None
         closed, open_bottom = masks
         if not (closed.any() or open_bottom.any()):
-            return " · no overhangs"
+            return " · no overhangs", None
         reach = self._overhang_reach(step_idx, depth_map.shape)
-        rgba = np.zeros(depth_map.shape + (4,), np.float32)
-        rgba[open_bottom] = mcolors.to_rgba(_OVERHANG_OPEN_COLOR, 0.35)
-        rgba[closed]      = mcolors.to_rgba(_OVERHANG_CLOSED_COLOR, 0.5)
         parts = []
         if closed.any():
             parts.append("magenta enclosed")
         if open_bottom.any():
             parts.append("amber open below")
+        reached = None
         if reach is not None:
             reached = reach & (closed | open_bottom)
-            rgba[reached] = mcolors.to_rgba(_OVERHANG_REACHED_COLOR, 0.55)
             if reached.any():
                 parts.append("blue reached")
-        self.ax.imshow(rgba, interpolation="none", aspect="equal")
-        return " · overhangs: " + " / ".join(parts)
+            else:
+                reached = None
+        return " · overhangs: " + " / ".join(parts), (open_bottom, closed, reached)
 
     def _pad_image(self, img):
         """Return *img* padded with the stock margin, or *img* unchanged when margin is 0."""
@@ -5789,6 +5812,9 @@ class GCodeGeneratorApp:
     #  Rendering
     # ------------------------------------------------------------------ #
     def _render(self):
+        self._view_src = None
+        self._view_images = ()
+        self._view_drawn = None
         if self.current_image is None:
             if getattr(self.ax, 'name', '') == '3d':
                 self.fig.clear()
@@ -6110,9 +6136,8 @@ class GCodeGeneratorApp:
             cmap  = "gray"
             title = "Original"
 
-        display_data = img
-        if self.show_shading_var.get():
-            display_data = self._apply_shading(img, mode, cmap, vmin, vmax, step_idx)
+        shading = (self._shading_params(img, mode, step_idx)
+                   if self.show_shading_var.get() else None)
 
         saved_xlim = self._view_xlim
         saved_ylim = self._view_ylim
@@ -6129,10 +6154,11 @@ class GCodeGeneratorApp:
         # this, a hole always showed the figure's plain dark background
         # instead of the intended highlight colour.
         self.fig.patch.set_facecolor(hole_color)
-        self.ax.imshow(display_data, interpolation="none", aspect="equal",
-                       cmap=cmap, vmin=vmin, vmax=vmax, alpha=img_alpha)
+        overhangs = None
         if mode in (DISPLAY_ORIGINAL, DISPLAY_STEP_RESULT):
-            title += self._overlay_overhangs(img, mode, step_idx)
+            suffix, overhangs = self._overlay_overhangs(img, mode, step_idx)
+            title += suffix
+        self._start_view_raster(img, cmap, vmin, vmax, img_alpha, shading, overhangs)
         self._overlay_toolpath_2d(img, step_idx)
         self._overlay_registration_holes(img)
         self.ax.axis("off")
@@ -6144,7 +6170,100 @@ class GCodeGeneratorApp:
             self.ax.set_xlim(saved_xlim)
             self.ax.set_ylim(saved_ylim)
 
+        self._refresh_view_raster(draw=False)
         self.mpl_canvas.draw()
+
+    def _start_view_raster(self, img, cmap, vmin, vmax, alpha, shading, overhangs):
+        """Set up the 2D view's raster of the full-size *img* (coloured by
+        cmap/vmin/vmax, with per-pixel *alpha* or None, lit per
+        _shading_params *shading* or None, with the _overlay_overhangs
+        *overhangs* masks or None) on the freshly cleared axes. The axes'
+        data coordinates are img's pixels as imshow places a full array, and
+        their limits start at its full extent; _refresh_view_raster fills
+        the images at screen resolution."""
+        H, W = img.shape[:2]
+        full = (-0.5, W - 0.5, H - 0.5, -0.5)
+        canvas_clip = Rectangle((-0.5, -0.5), W, H, transform=self.ax.transData,
+                                facecolor="none", edgecolor="none")
+        placeholder = (np.zeros((1, 1, 3), np.float32) if shading is not None
+                       else np.zeros((1, 1), np.float32))
+        base = self.ax.imshow(placeholder, interpolation="none", aspect="equal",
+                              cmap=cmap, vmin=vmin, vmax=vmax, extent=full)
+        images = [base]
+        if overhangs is not None:
+            images.append(self.ax.imshow(np.zeros((1, 1, 4), np.float32),
+                                         interpolation="none", aspect="equal",
+                                         extent=full))
+        for im in images:
+            im.set_clip_path(canvas_clip)
+        # Setting each refresh's extent must leave the limits alone.
+        self.ax.set_xlim(full[0], full[1])
+        self.ax.set_ylim(full[2], full[3])
+        self.ax.set_autoscale_on(False)
+        self._view_src = {'img': img, 'cmap': cmap, 'vmin': vmin, 'vmax': vmax,
+                          'alpha': alpha, 'shading': shading, 'overhangs': overhangs}
+        self._view_images = tuple(images)
+        self._view_drawn = None
+
+    def _schedule_view_refresh(self):
+        """Refresh the 2D view's raster once zooming, panning or resizing
+        has paused."""
+        if self._view_refresh_id is not None:
+            self.root.after_cancel(self._view_refresh_id)
+        self._view_refresh_id = self.root.after(60, self._run_view_refresh)
+
+    def _run_view_refresh(self):
+        self._view_refresh_id = None
+        self._refresh_view_raster()
+
+    def _refresh_view_raster(self, draw=True):
+        """Draw the 2D view's raster for the current axes limits: the part
+        of the full-size arrays around the visible area, reduced to about
+        the axes' resolution on screen (view_raster), and shaded and
+        overlaid at that resolution. Does nothing while the drawn raster
+        still covers the view at the right resolution."""
+        src = self._view_src
+        if src is None or not self._view_images or getattr(self.ax, 'name', '') == '3d':
+            return
+        img = src['img']
+        self.ax.apply_aspect()
+        box = self.ax.get_window_extent()
+        screen = (box.width, box.height)
+        xlim, ylim = self.ax.get_xlim(), self.ax.get_ylim()
+        if view_raster.covers(self._view_drawn, xlim, ylim, img.shape[:2], screen):
+            return
+        window = view_raster.raster_window(xlim, ylim, img.shape[:2], screen)
+        if window is None:
+            return
+        f = window[4]
+        extent = view_raster.extent(window)
+        values = view_raster.block_reduce(img, window)
+        base = self._view_images[0]
+        shading = src['shading']
+        if shading is not None:
+            elevation = (values if shading['elevation'] is img
+                         else view_raster.block_reduce(shading['elevation'], window))
+            base.set_data(self._shade(values, elevation, src['cmap'], src['vmin'],
+                                      src['vmax'], shading, f))
+        else:
+            base.set_data(values)
+        base.set_alpha(None if src['alpha'] is None
+                       else view_raster.block_reduce(src['alpha'], window))
+        base.set_extent(extent)
+        if src['overhangs'] is not None and len(self._view_images) > 1:
+            open_bottom, closed, reached = (
+                None if m is None else view_raster.block_reduce(m, window, how="any")
+                for m in src['overhangs'])
+            rgba = np.zeros(open_bottom.shape + (4,), np.float32)
+            rgba[open_bottom] = mcolors.to_rgba(_OVERHANG_OPEN_COLOR, 0.35)
+            rgba[closed]      = mcolors.to_rgba(_OVERHANG_CLOSED_COLOR, 0.5)
+            if reached is not None:
+                rgba[reached] = mcolors.to_rgba(_OVERHANG_REACHED_COLOR, 0.55)
+            self._view_images[1].set_data(rgba)
+            self._view_images[1].set_extent(extent)
+        self._view_drawn = window
+        if draw:
+            self.mpl_canvas.draw_idle()
 
     def _overlay_px_transform(self, img):
         """(H, W, sx, sy, ox, oy) for drawing stock-mm geometry over the 2D
@@ -6330,6 +6449,7 @@ class GCodeGeneratorApp:
             self._view_xlim = new_xlim
             self._view_ylim = new_ylim
             self.mpl_canvas.draw_idle()
+            self._schedule_view_refresh()
 
     def _on_mouse_press(self, event):
         if self._is_3d_mode():
@@ -6425,6 +6545,7 @@ class GCodeGeneratorApp:
             self._view_xlim = new_xlim
             self._view_ylim = new_ylim
             self.mpl_canvas.draw_idle()
+            self._schedule_view_refresh()
 
     def _on_axes_leave(self, event):
         self.coord_var.set("")
