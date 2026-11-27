@@ -1174,9 +1174,31 @@ def _grid_line_ids(boundary_px, px_per_mm, step_mm, raster_offset_pct):
     return line_ids, adj_step_mm
 
 
+def _points_array(row, col, depth, px_per_mm, H, _ox, _oy, max_depth, reverse):
+    """(N, 3) float64 array of (x_mm, y_mm, -z_mm) for canvas pixels
+    (row, col) (arrays, or one of them a scalar) at normalised depths
+    *depth*, the same values _line_points' tuples hold; reversed if
+    *reverse*."""
+    depth = np.asarray(depth)
+    n = depth.shape[0]
+    pts = np.empty((n, 3), dtype=np.float64)
+    pts[:, 0] = np.broadcast_to(np.asarray(col) / px_per_mm - _ox, (n,))
+    pts[:, 1] = np.broadcast_to((H - 1 - np.asarray(row)) / px_per_mm - _oy, (n,))
+    pts[:, 2] = -(depth.astype(np.float64) * max_depth)
+    return pts[::-1].copy() if reverse else pts
+
+
+def _point_list(seg):
+    """*seg* as a list of (x, y, z) tuples: an (N, 3) array converted, a
+    list returned as it is."""
+    if isinstance(seg, np.ndarray):
+        return list(map(tuple, seg.tolist()))
+    return seg
+
+
 def _line_points(direction, fixed_idx, lo_idx, hi_idx, reverse,
                   center_depth_contour_raster, prior_mask, resid_tol,
-                  px_per_mm, H, _ox, _oy, max_depth, offset=(0, 0)):
+                  px_per_mm, H, _ox, _oy, max_depth, offset=(0, 0), as_array=False):
     """Build zero or more point-list segments along one raster line (or a
     sub-range of a line, for coil legs), gated by prior_mask/mask_spans.
 
@@ -1193,6 +1215,8 @@ def _line_points(direction, fixed_idx, lo_idx, hi_idx, reverse,
     offset    : the canvas (row, col) of center_depth_contour_raster's and
                 prior_mask's [0, 0], for arrays cropped to a window of the
                 canvas; fixed_idx, lo_idx and hi_idx stay canvas indices.
+    as_array  : return each segment as an (N, 3) float64 array of the same
+                values instead of a list of tuples (see _point_list).
 
     Returns
     -------
@@ -1214,6 +1238,13 @@ def _line_points(direction, fixed_idx, lo_idx, hi_idx, reverse,
         spans = [(0, len(line_depth) - 1)]
 
     segs = []
+    if as_array:
+        for s, e in spans:
+            px = lo_idx + np.arange(s, e + 1)
+            row, col = (fixed_idx, px) if direction == "X" else (px, fixed_idx)
+            segs.append(_points_array(row, col, line_depth[s:e + 1], px_per_mm, H,
+                                      _ox, _oy, max_depth, reverse))
+        return segs[::-1] if reverse else segs
     for s, e in spans:                       # s, e are LOCAL indices, 0-based within lo_idx..hi_idx
         points = []
         for local_px in range(s, e + 1):
@@ -1275,7 +1306,7 @@ def _diag_line_bounds(family, k, r_lo, r_hi, c_lo, c_hi):
 
 def _diag_line_points(family, k, t_lo, t_hi, reverse,
                       center_depth_contour_raster, prior_mask, resid_tol,
-                      px_per_mm, H, _ox, _oy, max_depth, offset=(0, 0)):
+                      px_per_mm, H, _ox, _oy, max_depth, offset=(0, 0), as_array=False):
     """Diagonal counterpart to _line_points: samples the 45-degree
     ("D45": row+col=k) or 135-degree ("D135": row-col=k) line between row
     parameters t_lo..t_hi (inclusive, t_lo <= t_hi), gated by
@@ -1288,6 +1319,8 @@ def _diag_line_points(family, k, t_lo, t_hi, reverse,
                 t_lo toward t_hi.
     offset    : the canvas (row, col) of center_depth_contour_raster's and
                 prior_mask's [0, 0], as in _line_points.
+    as_array  : (N, 3) float64 arrays instead of lists of tuples, as in
+                _line_points.
 
     Returns
     -------
@@ -1309,6 +1342,11 @@ def _diag_line_points(family, k, t_lo, t_hi, reverse,
         spans = [(0, len(line_depth) - 1)]
 
     segs = []
+    if as_array:
+        for s, e in spans:
+            segs.append(_points_array(rows[s:e + 1], cols[s:e + 1], line_depth[s:e + 1],
+                                      px_per_mm, H, _ox, _oy, max_depth, reverse))
+        return segs[::-1] if reverse else segs
     for s, e in spans:                       # s, e are LOCAL indices, 0-based within t_lo..t_hi
         points = []
         for local_px in range(s, e + 1):
@@ -2250,6 +2288,24 @@ def _chain_onion_rings(rings, ring_nodes, node_parents, loose, safe_mask_f,
     return chains, parents
 
 
+def _squared_distances(nearest):
+    """Each pixel's exact squared distance to the pixel *nearest* (a
+    feature transform: rows nearest[0], cols nearest[1]) names for it, as
+    int32 (int64 for an array too large for that), computed in row bands."""
+    H, W = nearest.shape[1:]
+    dtype = np.int32 if (H - 1) ** 2 + (W - 1) ** 2 < 2 ** 31 else np.int64
+    out = np.empty((H, W), dtype=dtype)
+    cols = np.arange(W, dtype=dtype)
+    for r0 in range(0, H, 256):
+        r1 = min(H, r0 + 256)
+        dr = nearest[0, r0:r1].astype(dtype) - np.arange(r0, r1, dtype=dtype)[:, None]
+        dc = nearest[1, r0:r1].astype(dtype) - cols
+        dr *= dr
+        dc *= dc
+        np.add(dr, dc, out=out[r0:r1])
+    return out
+
+
 def _onion_skin_chains(region_mask, step_px, min_area_px, reverse_rings=False,
                        tool_radius_px=None, return_parents=False):
     """Concentric-ring toolpath chain(s) clearing one connected pocket
@@ -2345,9 +2401,14 @@ def _onion_skin_chains(region_mask, step_px, min_area_px, reverse_rings=False,
 
     padded = np.pad(region_mask, 1, mode="constant", constant_values=False)
     safe_mask_f = padded.astype(np.float32)
-    # Squared distance of every pixel to the nearest outside pixel, rounded
-    # to the exact integer it is; level k is where it exceeds (k*step_px)^2.
-    dist2 = np.rint(np.square(distance_transform_edt(padded)))
+    # Every pixel's nearest outside pixel (the feature transform, into int32
+    # rows/cols) and from it the pixel's exact squared distance to the
+    # outside; level k is where that exceeds (k*step_px)^2. Distances are
+    # taken as square roots of dist2 where they are needed.
+    nearest_out = np.empty((2,) + padded.shape, dtype=np.int32)
+    distance_transform_edt(padded, return_distances=False, return_indices=True,
+                           indices=nearest_out)
+    dist2 = _squared_distances(nearest_out)
     # Each branch's mask is a window of the padded region, its bounding box
     # with a margin of one pixel, at 'origin' in the padded region: the
     # levels shrink, and so does the work on them.
@@ -2387,8 +2448,7 @@ def _onion_skin_chains(region_mask, step_px, min_area_px, reverse_rings=False,
     # than the tool radius, the ridge of an area the next level doesn't
     # reach; at any step-over, a stray fragment the next level drops.
     spine_r = float(tool_radius_px) if tool_radius_px is not None else None
-    dist = np.sqrt(dist2) if spine_r is not None else None
-    skeleton, nearest_out = [], []
+    skeleton = []
 
     def attach_spine(walk, inner_rings, own_rings):
         """Splice walk into a ring as an out-and-back detour
@@ -2424,13 +2484,10 @@ def _onion_skin_chains(region_mask, step_px, min_area_px, reverse_rings=False,
         rising before that level -- are measured exactly, against inner's
         boundary pixels."""
         from scipy.spatial import cKDTree
-        if not nearest_out:
-            nearest_out.append(distance_transform_edt(
-                padded, return_distances=False, return_indices=True))
         lr, lc = np.nonzero(cand)
         pr, pc = lr + origin[0], lc + origin[1]
-        nr, nc = nearest_out[0][0][pr, pc], nearest_out[0][1][pr, pc]
-        d = dist[pr, pc]
+        nr, nc = nearest_out[0][pr, pc], nearest_out[1][pr, pc]
+        d = np.sqrt(dist2[pr, pc], dtype=np.float64)
         t = (j + 1) * step_px - d + 1.0
         with np.errstate(divide="ignore", invalid="ignore"):
             qr = np.rint(pr + (pr - nr) * t / d).astype(np.intp) - origin[0]
@@ -2470,7 +2527,7 @@ def _onion_skin_chains(region_mask, step_px, min_area_px, reverse_rings=False,
         reach_r = spine_r + 0.5
         cur_win = np.s_[origin[0]:origin[0] + cur.shape[0],
                         origin[1]:origin[1] + cur.shape[1]]
-        cand = cur & (dist[cur_win] - j * step_px > reach_r)
+        cand = cur & (np.sqrt(dist2[cur_win], dtype=np.float64) - j * step_px > reach_r)
         if inner is not None:
             cand &= ~inner
         if not np.any(cand):
@@ -2506,7 +2563,7 @@ def _onion_skin_chains(region_mask, step_px, min_area_px, reverse_rings=False,
             far = resid & ~reach
             if np.any(far):
                 far_lab, n_far = label(far, structure=np.ones((3, 3), dtype=bool))
-                win_dist = dist[win]
+                win_dist = np.sqrt(dist2[win], dtype=np.float64)
                 for cid in range(1, n_far + 1):
                     comp_d = np.where(far_lab == cid, win_dist, -1.0)
                     spine[np.unravel_index(np.argmax(comp_d), comp_d.shape)] = True
@@ -2601,6 +2658,15 @@ def _ring_chain_to_points(chain_px, z_mm, px_per_mm, H, _ox, _oy):
     """
     return [(col / px_per_mm - _ox, (H - 1 - row) / px_per_mm - _oy, -z_mm)
             for row, col in chain_px]
+
+
+def _ring_chain_to_array(chain_px, z_mm, px_per_mm, H, _ox, _oy):
+    """_ring_chain_to_points as an (N, 3) float64 array of the same values."""
+    pts = np.empty((len(chain_px), 3), dtype=np.float64)
+    pts[:, 0] = chain_px[:, 1] / px_per_mm - _ox
+    pts[:, 1] = (H - 1 - chain_px[:, 0]) / px_per_mm - _oy
+    pts[:, 2] = -z_mm
+    return pts
 
 
 def _region_contour_rings(region_mask_local):
@@ -3350,10 +3416,89 @@ class _RegionRunner:
         self._pool.shutdown(wait=True, cancel_futures=True)
 
 
+class _LabeledRegions:
+    """The connected regions of a mask (scipy.ndimage.label), for
+    _start_pocket_infill: region ids 1..n in label order, each one's
+    bounding box (boxes[id - 1]) and its own mask within that box. Holds the
+    label array (labeled)."""
+
+    def __init__(self, mask):
+        from scipy.ndimage import label, find_objects
+        self.labeled, self.n = label(mask)
+        self.boxes = find_objects(self.labeled)
+        self.shape = mask.shape
+
+    def mask(self, region_id):
+        return self.labeled[self.boxes[region_id - 1]] == region_id
+
+
+class _LevelRegions:
+    """The connected regions of one Level Clearing level, numbered and boxed
+    as _LabeledRegions numbers them but without a label array. The level's
+    mask is level_map > level: the level masks nest, so one map of how many
+    levels reach each pixel holds every level's mask. Each region keeps its
+    bounding box and its first pixel in row-major order (seeds); its mask is
+    its box of the level's mask, labelled, keeping the seed's component --
+    the region lies inside its box and is connected within it, so that is
+    exactly the region."""
+
+    def __init__(self, level_map, level):
+        from scipy.ndimage import label, find_objects
+        labeled, self.n = label(level_map > level)
+        self.boxes = find_objects(labeled)
+        self.seeds = []
+        for region_id, box in enumerate(self.boxes, start=1):
+            local = (labeled[box] == region_id).ravel()
+            r, c = divmod(int(np.argmax(local)), box[1].stop - box[1].start)
+            self.seeds.append((box[0].start + r, box[1].start + c))
+        self.level_map, self.level = level_map, level
+        self.shape = level_map.shape
+
+    def mask(self, region_id):
+        from scipy.ndimage import label
+        box = self.boxes[region_id - 1]
+        local, _ = label(self.level_map[box] > self.level)
+        r, c = self.seeds[region_id - 1]
+        return local == local[r - box[0].start, c - box[1].start]
+
+    def region_at(self, row, col):
+        """The id of the region holding canvas pixel (row, col), 0 if
+        none."""
+        if self.level_map[row, col] <= self.level:
+            return 0
+        holding = [region_id for region_id, box in enumerate(self.boxes, start=1)
+                   if box[0].start <= row < box[0].stop and box[1].start <= col < box[1].stop]
+        if len(holding) == 1:
+            return holding[0]
+        for region_id in holding:
+            box = self.boxes[region_id - 1]
+            if self.mask(region_id)[row - box[0].start, col - box[1].start]:
+                return region_id
+        return 0
+
+
+class _RegionLabels:
+    """Stands in for a label array within one _LevelRegions region, for
+    _order_and_link_pocket_pass: [row, col] is the region id at that canvas
+    pixel, read from the region's own mask (*mask*, within its box) where
+    it covers the pixel and from the level otherwise."""
+
+    def __init__(self, regions, region_id, mask):
+        self.regions, self.region_id, self.mask = regions, region_id, mask
+        self.box = regions.boxes[region_id - 1]
+
+    def __getitem__(self, index):
+        row, col = index
+        r, c = row - self.box[0].start, col - self.box[1].start
+        if 0 <= r < self.mask.shape[0] and 0 <= c < self.mask.shape[1] and self.mask[r, c]:
+            return self.region_id
+        return self.regions.region_at(row, col)
+
+
 # Peak memory of one region's infill job per pixel of its bounding box
-# (measured: about 64 for _onion_skin_chains, 15 for a Zig-Zag region's
+# (measured: about 49 for _onion_skin_chains, 15 for a Zig-Zag region's
 # boundary rings plus its cropped masks).
-_ONION_REGION_BYTES_PER_PX = 80
+_ONION_REGION_BYTES_PER_PX = 64
 _ZIGZAG_REGION_BYTES_PER_PX = 32
 
 
@@ -3368,37 +3513,42 @@ def _pocket_infill(pocket_mask, level_norm, level_mm, pattern, step_mm,
                             (_onion_skin_chains); None for none.
 
     Returns (segs, seg_region_ids, chain_parents, region_contours,
-    labeled_regions, flat_depth, n_regions): the full-depth segments, the
-    pocket region (label) each segment belongs to, for Onion Skin the
-    segments (ring chains) each segment must be cut after (None for other
-    patterns; see _order_onion_pass), the Zig-Zag boundary rings per region
-    (empty for other patterns), the region labels, the flat floor surface
-    (level_norm inside the mask, 0 outside) and the number of regions.
+    labeled_regions, flat_depth, n_regions): the full-depth segments (lists
+    of (x, y, z) tuples), the pocket region (label) each segment belongs
+    to, for Onion Skin the segments (ring chains) each segment must be cut
+    after (None for other patterns; see _order_onion_pass), the Zig-Zag
+    boundary rings per region (empty for other patterns), the region
+    labels, the flat floor surface (level_norm inside the mask, 0 outside)
+    and the number of regions.
 
     The regions are computed in parallel on a _RegionRunner of their own;
     _start_pocket_infill shares one runner between several calls.
     """
+    regions = _LabeledRegions(pocket_mask)
     with _RegionRunner() as runner:
-        return _start_pocket_infill(
-            pocket_mask, level_norm, level_mm, pattern, step_mm,
+        segs, seg_region_ids, chain_parents, region_contours = _start_pocket_infill(
+            regions, level_norm, level_mm, pattern, step_mm,
             raster_offset_pct, cut_direction, px_per_mm, H, _ox, _oy,
             max_depth, runner, tool_radius_mm)()
+    flat_depth = np.where(regions.labeled > 0, max(level_norm, 1e-6), 0.0).astype(np.float32)
+    return ([_point_list(seg) for seg in segs], seg_region_ids, chain_parents,
+            region_contours, regions.labeled, flat_depth, regions.n)
 
 
-def _start_pocket_infill(pocket_mask, level_norm, level_mm, pattern, step_mm,
+def _start_pocket_infill(regions, level_norm, level_mm, pattern, step_mm,
                          raster_offset_pct, cut_direction, px_per_mm, H, _ox, _oy,
                          max_depth, runner, tool_radius_mm=None):
-    """Label *pocket_mask*'s regions and submit each region's infill to
-    *runner* (a _RegionRunner). Returns a function that waits for them and
-    returns _pocket_infill's result, the regions in label order whatever
-    order they finish in.
+    """Submit each region of *regions* (_LabeledRegions or _LevelRegions)
+    to *runner* (a _RegionRunner) for its infill. Returns a function that
+    waits for them and returns (segs, seg_region_ids, chain_parents,
+    region_contours) as _pocket_infill describes them, the segments as
+    (N, 3) float64 arrays (see _point_list), the regions in id order
+    whatever order they finish in.
     """
-    from scipy.ndimage import label, find_objects
-
     # Each connected pocket region gets its own infill, generated within
-    # that region's own bounding box from its own label mask (not the
-    # pooled pocket_mask), so two disjoint regions with overlapping
-    # bounding boxes never double-generate a line over each other's pixels.
+    # that region's own bounding box from its own mask (not the pooled
+    # level mask), so two disjoint regions with overlapping bounding boxes
+    # never double-generate a line over each other's pixels.
     # Zig-Zag's scan lines gate on flat_depth * region_mask > mask_resid_tol,
     # which can't tell inside from outside at a level of 0 (the stock
     # surface), so the floor depth is kept at least 1e-6 as in
@@ -3411,9 +3561,6 @@ def _start_pocket_infill(pocket_mask, level_norm, level_mm, pattern, step_mm,
     direction = pattern.direction
     FORCE_REVERSE = _PocketPattern.FORCE_REVERSE
     lock_direction = pattern.lock_direction
-
-    labeled_regions, n_regions = label(pocket_mask)
-    region_boxes = find_objects(labeled_regions)
 
     def onion_region(local_mask, offset):
         step_px = max(1, int(round(step_mm * px_per_mm)))
@@ -3434,12 +3581,12 @@ def _start_pocket_infill(pocket_mask, level_norm, level_mm, pattern, step_mm,
                 for p in ps:
                     inverted[p].append(i)
             parents = inverted
-        segs = [_ring_chain_to_points(_clip_to_canvas(chain + offset),
-                                      level_mm, px_per_mm, H, _ox, _oy)
+        segs = [_ring_chain_to_array(_clip_to_canvas(chain + offset),
+                                     level_mm, px_per_mm, H, _ox, _oy)
                 for chain in chains]
         return segs, parents, None
 
-    canvas_max = np.array(labeled_regions.shape) - 1
+    canvas_max = np.array(regions.shape) - 1
 
     def _clip_to_canvas(chain):
         """A ring traces its region half a pixel outside the region's
@@ -3482,7 +3629,7 @@ def _start_pocket_infill(pocket_mask, level_norm, level_mm, pattern, step_mm,
                 segs.extend(_line_points(direction, line_idx, span_lo, span_hi, reverse,
                                          flat_local, region_mask_f, mask_resid_tol,
                                          px_per_mm, H, _ox, _oy, max_depth,
-                                         offset=box_origin))
+                                         offset=box_origin, as_array=True))
         else:
             k_offset = (r_lo + c_lo) if direction == "D45" else (r_lo - c_lo)
             local_k_ids, _ = _diag_grid_line_ids(r_hi - r_lo + 1, c_hi - c_lo + 1,
@@ -3496,11 +3643,11 @@ def _start_pocket_infill(pocket_mask, level_norm, level_mm, pattern, step_mm,
                 segs.extend(_diag_line_points(direction, k, t_lo, t_hi, reverse,
                                               flat_local, region_mask_f, mask_resid_tol,
                                               px_per_mm, H, _ox, _oy, max_depth,
-                                              offset=box_origin))
+                                              offset=box_origin, as_array=True))
         return segs, None, contours
 
     def region_job(region_id, box):
-        local_mask = labeled_regions[box] == region_id
+        local_mask = regions.mask(region_id)
         offset = np.array([box[0].start, box[1].start])
         if IS_ONION:
             return onion_region(local_mask, offset)
@@ -3508,7 +3655,7 @@ def _start_pocket_infill(pocket_mask, level_norm, level_mm, pattern, step_mm,
 
     bytes_per_px = _ONION_REGION_BYTES_PER_PX if IS_ONION else _ZIGZAG_REGION_BYTES_PER_PX
     jobs = []
-    for region_id, box in enumerate(region_boxes, start=1):
+    for region_id, box in enumerate(regions.boxes, start=1):
         if box is None:
             continue
         nbytes = bytes_per_px * (box[0].stop - box[0].start) * (box[1].stop - box[1].start)
@@ -3535,9 +3682,7 @@ def _start_pocket_infill(pocket_mask, level_norm, level_mm, pattern, step_mm,
                 chain_parents.extend([base + p for p in ps] for ps in parents)
             else:
                 region_contours[region_id] = contours
-        flat_depth = np.where(labeled_regions > 0, level_norm, 0.0).astype(np.float32)
-        return (full_depth_segs, seg_region_ids, chain_parents, region_contours,
-                labeled_regions, flat_depth, n_regions)
+        return full_depth_segs, seg_region_ids, chain_parents, region_contours
 
     return finish
 
@@ -4231,7 +4376,6 @@ def compute_level_clearing_toolpath(depth_map, n_grey_levels, tool,
     erosion rounded down to the deepest level at or above it -- the
     terraces this step leaves.
     """
-    from scipy.ndimage import find_objects
     from grey_morphology import grey_dilation
 
     if progress is None:
@@ -4302,9 +4446,17 @@ def compute_level_clearing_toolpath(depth_map, n_grey_levels, tool,
         def breakeven(depth_mm):
             return _retract_breakeven_mm(feed_rate, feed_rapid, z_safe, depth_mm)
     tol_norm = 1.0 / (n_grey_levels - 1)
-    # One entry per level: (labeled_regions, region_contours, region boxes,
+    # How many levels reach each tool-centre position: the level masks nest
+    # (a deeper level's lies inside a shallower one's), so level k's mask is
+    # level_map > k, and each level's regions (_LevelRegions) keep only
+    # their boxes and seed pixels.
+    level_map = np.zeros((H, W), dtype=np.uint8 if len(levels) < 256 else np.uint16)
+    for z in levels:
+        level_map += level_clearing_mask(center_depth, z, n_grey_levels)
+    # One entry per level: (_LevelRegions, region_contours,
     # {region id: ([segment, ...], [its infill segment index, ...])},
-    # chain_parents).
+    # chain_parents). Segments stay (N, 3) arrays until their region is
+    # ordered (see _point_list).
     level_data = []
     air_pruned_mm = 0.0
     n_regions_per_level = []
@@ -4316,17 +4468,16 @@ def compute_level_clearing_toolpath(depth_map, n_grey_levels, tool,
         for k, (z, z_mm) in enumerate(zip(levels, levels_mm)):
             progress(40 + 5 * k / n_lv,
                      f"Level {k + 1}/{len(levels)} at z={z_mm:.3f} mm: regions…")
-            mask = level_clearing_mask(center_depth, z, n_grey_levels)
-            pending.append(_start_pocket_infill(
-                mask, z, z_mm, pattern, step_mm, raster_offset_pct,
+            regions = _LevelRegions(level_map, k)
+            pending.append((regions, _start_pocket_infill(
+                regions, z, z_mm, pattern, step_mm, raster_offset_pct,
                 cut_direction, px_per_mm, H, _ox, _oy, max_depth, runner,
-                tool_radius_mm=0.5 * tool.diameter_mm))
-            del mask
+                tool_radius_mm=0.5 * tool.diameter_mm)))
         for k, z_mm in enumerate(levels_mm):
             progress(45 + 15 * k / n_lv,
                      f"Level {k + 1}/{len(levels)} at z={z_mm:.3f} mm: infill…")
-            (segs, seg_region_ids, chain_parents, region_contours, labeled, _flat,
-             n_regions) = pending[k]()
+            regions, finish = pending[k]
+            segs, seg_region_ids, chain_parents, region_contours = finish()
             pending[k] = None
             # src: the infill segment (for Onion Skin, the chain) each
             # segment comes from.
@@ -4341,25 +4492,22 @@ def compute_level_clearing_toolpath(depth_map, n_grey_levels, tool,
                 entry = by_region.setdefault(int(seg_region_ids[si]), ([], []))
                 entry[0].append(seg)
                 entry[1].append(si)
-            level_data.append((labeled, region_contours, find_objects(labeled),
-                               by_region, chain_parents))
-            n_regions_per_level.append(n_regions)
+            level_data.append((regions, region_contours, by_region, chain_parents))
+            n_regions_per_level.append(regions.n)
+    free = None
 
     # ── Stage 5 · Region forest (60 %) ────────────────────────────────────
     # A region's parent is the region one level up holding any of its
     # pixels (the level masks nest, so all of them).
     children = {}   # (k, rid) -> [(k + 1, child rid), ...]; (-1, 0) is the root
-    for k, (labeled, _rc, boxes, _br, _cp) in enumerate(level_data):
-        for rid, box in enumerate(boxes, start=1):
+    for k, (regions, _rc, _br, _cp) in enumerate(level_data):
+        for rid, box in enumerate(regions.boxes, start=1):
             if box is None:
                 continue
             if k == 0:
                 parent = (-1, 0)
             else:
-                local = labeled[box] == rid
-                r, c = np.argwhere(local)[0]
-                prev_labeled = level_data[k - 1][0]
-                parent = (k - 1, int(prev_labeled[box[0].start + r, box[1].start + c]))
+                parent = (k - 1, level_data[k - 1][0].region_at(*regions.seeds[rid - 1]))
             children.setdefault(parent, []).append((k, rid))
 
     # ── Stage 6 · Depth-first cutting order + linking (60–85 %) ───────────
@@ -4367,6 +4515,11 @@ def compute_level_clearing_toolpath(depth_map, n_grey_levels, tool,
     # tool-centre pixel, which geodesic links follow.
     cleared = np.zeros((H, W), dtype=np.float32)
     link_threshold_mm = 2.0 * step_mm
+    # Each region's linked segments are simplified as soon as they are
+    # ordered (simplification works segment by segment), so the dense
+    # points never pile up across regions.
+    rdp_tol   = 1.0 / px_per_mm
+    rdp_z_tol = max_depth / (n_grey_levels - 1)
     all_segments = []
     tool_pos = (0.0, 0.0)
     n_cut = n_links_inserted = n_links_contour = n_links = 0
@@ -4375,7 +4528,7 @@ def compute_level_clearing_toolpath(depth_map, n_grey_levels, tool,
 
     def node_segments(node):
         k, rid = node
-        return level_data[k][3].get(rid, ([], []))[0]
+        return level_data[k][2].get(rid, ([], []))[0]
 
     def node_distance(node):
         segs = node_segments(node)
@@ -4395,20 +4548,21 @@ def compute_level_clearing_toolpath(depth_map, n_grey_levels, tool,
         node = min(kids, key=node_distance)
         kids.remove(node)
         k, rid = node
-        labeled, region_contours, boxes, by_region, chain_parents = level_data[k]
-        box = boxes[rid - 1]
-        in_region = labeled[box] == rid
+        regions, region_contours, by_region, chain_parents = level_data[k]
+        box = regions.boxes[rid - 1]
+        in_region = regions.mask(rid)
         cleared[box][in_region] = np.maximum(cleared[box][in_region], levels[k])
-        segs, src = by_region.get(rid, ([], []))
+        segs, src = by_region.pop(rid, ([], []))
         if segs:
+            segs = [_point_list(seg) for seg in segs]
             out, tool_pos, counts = _order_and_link_pocket_pass(
                 segs, src if pattern.is_onion else [rid] * len(segs),
                 levels_mm[k], True, tool_pos,
-                pattern, link_threshold_mm, labeled,
+                pattern, link_threshold_mm, _RegionLabels(regions, rid, in_region),
                 region_contours, cleared, 0.0,
                 px_per_mm, H, W, _ox, _oy, max_depth,
                 chain_parents=chain_parents)
-            all_segments.extend(out)
+            all_segments.extend(simplify_line(pts, rdp_tol, rdp_z_tol) for pts in out)
             n_cut += counts[0]
             n_links_inserted += counts[1]
             n_links_contour += counts[2]
@@ -4420,12 +4574,12 @@ def compute_level_clearing_toolpath(depth_map, n_grey_levels, tool,
 
     progress(85, f"Level Clearing complete — {n_cut} cut segments, "
                  f"{n_links_inserted} links across {len(levels)} level(s).")
+    # The levels' regions and the cleared floor are done with before the
+    # removal simulation, the step's other memory peak.
+    del level_data, cleared, level_map, children, pending
 
-    # ── Stage 7 · Simplify, simulate result, accessible (85–100 %) ────────
-    progress(85, "Simplifying tool path…")
-    rdp_tol   = 1.0 / px_per_mm
-    rdp_z_tol = max_depth / (n_grey_levels - 1)
-    simplified = [simplify_line(pts, rdp_tol, rdp_z_tol) for pts in all_segments]
+    # ── Stage 7 · Simulate result, accessible (85–100 %) ──────────────────
+    simplified = all_segments
 
     progress(90, "Simulating tool-swept removal surface…")
     removed = simulate_toolpath_result(

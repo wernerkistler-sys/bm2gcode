@@ -2303,7 +2303,8 @@ check("plan_clearing_levels caps the band at the deepest point",
 print("parallel pocket regions")
 
 import algorithms as _alg
-from algorithms import _RegionRunner, _start_pocket_infill
+from algorithms import (_RegionRunner, _start_pocket_infill, _LabeledRegions,
+                        _LevelRegions, _point_list)
 
 _pr_mask = np.zeros((120, 160), dtype=bool)
 for _c, _r in (((30, 30), 22), ((30, 95), 18), ((85, 50), 28), ((80, 125), 25)):
@@ -2312,10 +2313,11 @@ _pr_mask &= ~disk_mask(_pr_mask.shape, (85, 50), 8)   # a hole
 
 
 def _pr_infill(raster_dir, runner):
-    return _start_pocket_infill(
-        _pr_mask, 0.5, 1.5, _pocket_pattern(raster_dir, "Climb"), 4.0, 0.0,
-        "Climb", 1.0, _pr_mask.shape[0], 0.0, 0.0, 3.0, runner,
+    segs, ids, parents, contours = _start_pocket_infill(
+        _LabeledRegions(_pr_mask), 0.5, 1.5, _pocket_pattern(raster_dir, "Climb"),
+        4.0, 0.0, "Climb", 1.0, _pr_mask.shape[0], 0.0, 0.0, 3.0, runner,
         tool_radius_mm=2.0)()
+    return [_point_list(seg) for seg in segs], ids, parents, contours
 
 
 for _pat in ("Onion Skin (Outside-In)", "Onion Skin (Inside-Out)",
@@ -2328,7 +2330,7 @@ for _pat in ("Onion Skin (Outside-In)", "Onion Skin (Inside-Out)",
           _serial[0] == _par[0] and _serial[1] == _par[1]
           and _serial[2] == _par[2]
           and sorted(_serial[3]) == sorted(_par[3])
-          and np.array_equal(_serial[5], _par[5]) and _serial[6] == _par[6] == 4)
+          and len(set(_serial[1])) == 4)
 
 with _RegionRunner(max_workers=1) as _one:
     _onion_serial = _pr_infill("Onion Skin (Outside-In)", _one)
@@ -2520,6 +2522,44 @@ for _name, _lg_region, _lg_step in _lg_regions:
     check(f"{_name}: windowed levels give the full levels' precedence",
           _g_full.parents == _g_win.parents
           and any(len(ps) > 1 for ps in _g_full.parents))
+
+
+
+# --------------------------------------------------------------------------
+# _LevelRegions: one level of a nested level map gives the regions, boxes
+# and masks that labelling the level's own mask gives, and region_at finds
+# the region holding a pixel, also where boxes overlap.
+# --------------------------------------------------------------------------
+print("level regions")
+
+from scipy.ndimage import find_objects as _find_objects
+
+_lr_depth = gaussian_filter(np.random.default_rng(4).random((160, 200)), 6)
+_lr_depth = (_lr_depth - _lr_depth.min()) / (_lr_depth.max() - _lr_depth.min())
+_lr_depth[60:100, 20:180] = np.where(
+    (np.arange(160)[:, None] % 2 == 0)[60:100], _lr_depth[60:100, 20:180], 0.0)
+_lr_levels = [0.2, 0.4, 0.55, 0.7]
+_lr_map = np.zeros(_lr_depth.shape, dtype=np.uint8)
+for _z in _lr_levels:
+    _lr_map += _lr_depth >= _z
+_lr_ok = _lr_boxes = _lr_at = True
+_lr_overlaps = 0
+for _k, _z in enumerate(_lr_levels):
+    _lab, _n = nd_label(_lr_depth >= _z)
+    _regions = _LevelRegions(_lr_map, _k)
+    _lr_boxes &= _regions.n == _n and _regions.boxes == _find_objects(_lab)
+    for _rid, _box in enumerate(_regions.boxes, start=1):
+        _lr_ok &= np.array_equal(_regions.mask(_rid), _lab[_box] == _rid)
+        _overlapping = [_b for _b in _regions.boxes if _b is not _box
+                        and _b[0].start < _box[0].stop and _box[0].start < _b[0].stop
+                        and _b[1].start < _box[1].stop and _box[1].start < _b[1].stop]
+        _lr_overlaps += bool(_overlapping)
+    _rr, _cc = np.nonzero(np.ones_like(_lab, dtype=bool))
+    for _r, _c in zip(_rr[::37], _cc[::37]):
+        _lr_at &= _regions.region_at(_r, _c) == _lab[_r, _c]
+check("level regions number and box as labelling does", _lr_boxes)
+check("each region's mask is its label's", _lr_ok)
+check("region_at gives the label at a pixel", _lr_at and _lr_overlaps > 0)
 
 
 print()

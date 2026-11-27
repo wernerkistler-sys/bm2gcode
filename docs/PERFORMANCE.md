@@ -906,7 +906,41 @@ Ordered by expected payoff.
 11. **Level Clearing: keep each region's cropped mask instead of a full
     label array per level.** Removes the cost that grows with the number of
     levels (43.5 B/px at 11 levels). Small and local, with identical output.
+
+    Done on 2026-11-27, together with the Onion Skin job's distances (see
+    recommendation 12), all bit-identical with the previous output (178
+    Pocket, Level Clearing, Onion Skin chain and Contour cases, plus 32 on
+    reliefs whose regions touch the canvas edge or split into many):
+
+    - The level masks nest, so one uint8 map of how many levels reach each
+      tool-centre position holds them all. Each level keeps only its
+      regions' boxes and seed pixels (`_LevelRegions`); a region's mask is
+      its box of the level's mask, labelled, keeping the seed's component.
+      1 B/px in all instead of 4 B/px per level.
+    - The levels' data and the cleared floor are freed before the removal
+      simulation, the step's other peak.
+    - Ring chains and Zig-Zag lines stay (N, 3) arrays (24 B per point
+      instead of about 136 as tuples) until their region is ordered, and
+      each region's linked segments are simplified as soon as they are
+      ordered.
+
+    | 2000×2000 px | Before | After |
+    |---|---|---|
+    | Level Clearing, Onion Skin, one worker: peak traced (RSS) | 132 (198) B/px | **80 (107) B/px** |
+    | Level Clearing, Zig-Zag | 107 (154) B/px | **59 (116) B/px** |
+    | One Onion Skin region job, per pixel of its box | 64 B/px | **49 B/px** |
+    | Pocket (peak in the removal simulation) | 51 B/px | 49 B/px |
+
+    What remains of Level Clearing's Onion Skin peak is mostly
+    `medial_axis` (about 40 B/px of the region, for the spines) and the
+    level graph's int32 material and air labels of two levels at a time
+    (about 16 B/px); Zig-Zag's is the removal simulation.
 12. **Narrower types inside the algorithms**, continuing recommendation 4.
+    Done for the Onion Skin job (2026-11-27, identical output): one
+    `distance_transform_edt` writes the nearest-outside indices into an
+    int32 array, the exact squared distances are computed from them as
+    int32 in row bands, and the float64 distances are gone (square roots
+    are taken on the gathered pixels and windows only).
     Distance transforms come back as float64, nearest-point indices as
     int64, and `medial_axis` builds several float64 and int64 arrays
     internally (most of V-Carving's peak). float32 or int32 where the values
