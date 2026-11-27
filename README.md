@@ -893,7 +893,7 @@ Extracts the empirical depth distribution of the accessibility map and places co
 
 #### Medial axis / Voronoi skeleton
 
-The medial axis (`skimage.morphology.medial_axis`) is the set of centres of all maximal inscribed circles in the mask — the standard definition of a shape's skeleton. The Voronoi variant builds the Voronoi diagram of the mask boundary contours and discards ridges with a small opening angle (those arise from closely-spaced same-side boundary points and are not genuine centrelines). The result is geometrically smoother for curved or flowing features.
+The medial axis (`skimage.morphology.medial_axis`) is the set of centres of all maximal inscribed circles in the mask — the standard definition of a shape's skeleton. Its ties are broken in a fixed order, so the same mask always gives the same skeleton and the same toolpath. The Voronoi variant builds the Voronoi diagram of the mask boundary contours and discards ridges with a small opening angle (those arise from closely-spaced same-side boundary points and are not genuine centrelines). The result is geometrically smoother for curved or flowing features.
 
 #### G-code generation
 

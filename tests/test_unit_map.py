@@ -77,6 +77,9 @@ cases = {
     "Level Clearing": lambda c, k: A.compute_level_clearing_toolpath(
         dm, 256, em, 1.6, 1.0, 8.0, 30.0, 30.0, "Zig-Zag (0°)", progress=nop,
         erosion_cache=c, erosion_cache_key=k),
+    "V-Carving": lambda c, k: A.compute_vcarve_toolpath(dm, 256, vb, 8.0, 30.0, 30.0,
+                                                        threshold_mm=2.0, progress=nop,
+                                                        erosion_cache=c, erosion_cache_key=k),
 }
 for name, run in cases.items():
     key = (name, 1)
@@ -91,12 +94,6 @@ for name, run in cases.items():
           and np.array_equal(none.accessible_u16, hit.accessible_u16))
     check(f"{name}: the cache holds codes",
           all(a.dtype == np.uint16 for a in cache[key]))
-# V-Carving's medial axis breaks ties in random order, so its paths differ
-# from run to run; only its cache entry is checked.
-cache = ErosionCache()
-A.compute_vcarve_toolpath(dm, 256, vb, 8.0, 30.0, 30.0, threshold_mm=2.0, progress=nop,
-                          erosion_cache=cache, erosion_cache_key=("v", 1))
-check("V-Carving: the cache holds codes", all(a.dtype == np.uint16 for a in cache[("v", 1)]))
 check("Raster's step shares the cache's accessible codes",
       cases["Raster"](cache := ErosionCache(), ("r", 2)).accessible_u16 is cache[("r", 2)][1])
 

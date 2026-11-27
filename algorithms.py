@@ -4920,7 +4920,8 @@ def compute_vcarve_toolpath(depth_map, n_grey_levels,
     else:
         from skimage.morphology import medial_axis
         progress(45, "Computing medial axis…")
-        skeleton, _ = medial_axis(mask_vcarve, return_distance=True)
+        # A fixed rng: medial_axis breaks ties in random order.
+        skeleton, _ = medial_axis(mask_vcarve, return_distance=True, rng=0)
         skeleton = skeleton & (center_depth_contour_vcarve > 0)
 
     # ── Inscribed-circle depth map (for 'inscribed' and 'hybrid' modes) ──────
