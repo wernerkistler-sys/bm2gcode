@@ -3,6 +3,7 @@ import tkinter.font as tkfont
 from tkinter import ttk, filedialog, messagebox, simpledialog
 import copy
 import dataclasses
+import datetime
 import hashlib
 import itertools
 import json
@@ -5028,7 +5029,14 @@ class GCodeGeneratorApp:
                                            spindle_rpm=emit_rpm,
                                            spindle_dwell_s=self._settings['spindle_dwell_s']))
 
-            gcode = preamble + "\n\n" + "\n\n".join(bodies) + "\n\n" + postamble
+            project = (os.path.basename(self._project_path)
+                       if self._project_path else "Untitled (not saved)")
+            stamp = datetime.datetime.now().astimezone().strftime(
+                "%Y-%m-%d %H:%M:%S %Z").rstrip()
+            header = (f"; Project: {project}\n"
+                      f"; Exported: {stamp}\n")
+            gcode = (header + "\n" + preamble + "\n\n" + "\n\n".join(bodies)
+                     + "\n\n" + postamble)
             with open(path, "w", encoding="utf-8") as f:
                 f.write(gcode)
             self.status_var.set(f"Exported: {path}")
