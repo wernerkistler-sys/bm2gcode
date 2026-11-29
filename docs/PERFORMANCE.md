@@ -818,9 +818,17 @@ Ordered by expected payoff.
    and the regions of a pocket, and of all Level Clearing levels, compute in
    parallel on a thread pool bounded by the CPUs and the available memory
    (`9e48769`; about 2× for Onion Skin Level Clearing at 2000×2000 px).
-   Remaining option: `medial_axis` only on the windows the spines need,
-   about 40 % of a large region's time, but it would change the spines
-   slightly.
+   `medial_axis` runs on a crop around each level's leftover, grown by its
+   depth to the outside, unless that crop exceeds half the region (then the
+   whole region's, once; 2026-11-29). With a step-over up to the tool
+   radius, the leftovers are stray fragments and last-ring insides: in the
+   Level Clearing benchmark, a 0.5 % window of a 4 Mpx region, grown to
+   2–5 %, instead of the whole region. Above the radius, the leftover runs
+   along the whole ridge and the crop covers the region, so nothing
+   changes there. Level Clearing, Onion Skin, one worker, 2000×2000 px:
+   peak traced 80 → 58 B/px, 16.3 → 14.9 s. Of 200 reference cases, 167
+   are identical; in the others spines move by up to 3.2 px (mostly under
+   1 px), and no case leaves more uncut pixels.
 4. **Morphology memory.** Done: the algorithms pass float32 maps, and the
    scipy row path reuses one `output=` buffer per tile (see the follow-up).
    Results are the float32 rounding of the float64 ones, as before.
@@ -931,10 +939,11 @@ Ordered by expected payoff.
     | One Onion Skin region job, per pixel of its box | 64 B/px | **49 B/px** |
     | Pocket (peak in the removal simulation) | 51 B/px | 49 B/px |
 
-    What remains of Level Clearing's Onion Skin peak is mostly
-    `medial_axis` (about 40 B/px of the region, for the spines) and the
-    level graph's int32 material and air labels of two levels at a time
-    (about 16 B/px); Zig-Zag's is the removal simulation.
+    What remains of Level Clearing's Onion Skin peak was mostly
+    `medial_axis` (about 40 B/px of the region, for the spines; since run
+    on crops, see recommendation 3) and the level graph's int32 material
+    and air labels of two levels at a time (about 16 B/px); Zig-Zag's is
+    the removal simulation.
 12. **Narrower types inside the algorithms**, continuing recommendation 4.
     Done for the Onion Skin job (2026-11-27, identical output): one
     `distance_transform_edt` writes the nearest-outside indices into an

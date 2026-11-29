@@ -380,6 +380,31 @@ for name, regions, pcts in (("rectangle", [sp_rect], (95, 100)),
         check(f"{name} at {pct} %: spines clear it all ({after} px left)", after == 0)
         check(f"{name} at {pct} %: every move stays inside the region", inside)
 
+# A leftover much smaller than its region takes its medial axis from a crop
+# around it (grown by its depth to the outside), not from the whole region,
+# and its spines still clear it.
+import skimage.morphology as _skm
+_ma_shapes = []
+_ma_orig = _skm.medial_axis
+_skm.medial_axis = lambda img, *a, **k: (_ma_shapes.append(img.shape), _ma_orig(img, *a, **k))[1]
+try:
+    _ma_cropped = _ma_cleared = 0
+    for pct in (50, 60, 70):
+        step = 2 * R_SP * pct / 100.0
+        min_area = max(4, int(round(np.pi * (0.5 * step) ** 2)))
+        for i in range(1, sp_blob_n + 1):
+            region = sp_blob_lab == i
+            _ma_shapes.clear()
+            chains = _onion_skin_chains(region, step, min_area, tool_radius_px=R_SP)
+            padded_px = (region.shape[0] + 2) * (region.shape[1] + 2)
+            if any(h * w * 2 < padded_px for h, w in _ma_shapes):
+                _ma_cropped += 1
+                _ma_cleared += uncut_px(region, chains, R_SP) == 0
+finally:
+    _skm.medial_axis = _ma_orig
+check(f"a small leftover's medial axis comes from a crop ({_ma_cropped} regions)", _ma_cropped >= 3)
+check("and its spines clear the region", _ma_cleared == _ma_cropped)
+
 for name, mask, pct in (("rectangle", sp_rect, 50), ("rectangle", sp_rect, 80),
                         ("L", sp_l, 40), ("L", sp_l, 50)):
     step = 2 * R_SP * pct / 100.0

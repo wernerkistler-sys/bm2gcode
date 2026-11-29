@@ -2507,6 +2507,30 @@ def _onion_skin_chains(region_mask, step_px, min_area_px, reverse_rings=False,
         out[lr[hit], lc[hit]] = True
         return out
 
+    def medial_axis_in(win):
+        """The medial axis of the padded region within *win* (slices of
+        it). Computed on a crop grown by the window's deepest distance to
+        the outside, which holds every window pixel's nearest outside pixel
+        and so its exact distance; the crop's own edge only shifts the
+        thinning near it. A crop larger than half the region gives way to
+        the whole region's medial axis, computed once and kept for the
+        windows after it. A fixed rng: medial_axis breaks ties in random
+        order."""
+        from skimage.morphology import medial_axis
+        if skeleton:
+            return skeleton[0][win]
+        H_p, W_p = padded.shape
+        r_lo, r_hi = win[0].start, min(win[0].stop, H_p)
+        c_lo, c_hi = win[1].start, min(win[1].stop, W_p)
+        depth = int(np.ceil(np.sqrt(float(dist2[r_lo:r_hi, c_lo:c_hi].max())))) + 1
+        cr0, cr1 = max(0, r_lo - depth), min(H_p, r_hi + depth)
+        cc0, cc1 = max(0, c_lo - depth), min(W_p, c_hi + depth)
+        if 2 * (cr1 - cr0) * (cc1 - cc0) > padded.size:
+            skeleton.append(medial_axis(padded, rng=0))
+            return skeleton[0][win]
+        local = medial_axis(padded[cr0:cr1, cc0:cc1], rng=0)
+        return local[r_lo - cr0:r_hi - cr0, c_lo - cc0:c_hi - cc0]
+
     def _level_spines(cur, origin, inner, j):
         """Spine walks clearing what the rings of cur (level j, at distance
         j * step_px from the outside; a window at origin) and of inner (the
@@ -2544,11 +2568,7 @@ def _onion_skin_chains(region_mask, step_px, min_area_px, reverse_rings=False,
         r0, c0 = max(rows.min() - margin, 0), max(cols.min() - margin, 0)
         win = (slice(r0, rows.max() + margin + 1), slice(c0, cols.max() + margin + 1))
         uncut = in_window(cand, origin, win)
-        if not skeleton:
-            from skimage.morphology import medial_axis
-            # A fixed rng: medial_axis breaks ties in random order.
-            skeleton.append(medial_axis(padded, rng=0))
-        skel = skeleton[0][win] & in_window(cur, origin, win)
+        skel = medial_axis_in(win) & in_window(cur, origin, win)
         spine = skel & uncut
         resid = uncut
         if np.any(spine):
