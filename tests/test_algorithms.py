@@ -2587,6 +2587,53 @@ check("each region's mask is its label's", _lr_ok)
 check("region_at gives the label at a pixel", _lr_at and _lr_overlaps > 0)
 
 
+
+# --------------------------------------------------------------------------
+# The level graph labels its material and air as uint16, or as int32 where a
+# level has more pieces than uint16 can number; either way it is the graph
+# int32 labels give.
+# --------------------------------------------------------------------------
+print("level graph labels")
+
+import algorithms as _alg_mod
+
+
+def _lg_build(levels):
+    g = _LevelGraph()
+    nodes = []
+    for air in levels:
+        rings = [r for r in _find_contours(air.astype(np.float32), 0.5) if len(r) >= 3]
+        nodes.append(g.add_level(~air, rings))
+    return nodes, g.parents
+
+
+def _lg_with_int32(levels):
+    orig = _alg_mod._compact_label
+    _alg_mod._compact_label = lambda mask, structure=None: nd_label(mask, structure=structure)
+    try:
+        return _lg_build(levels)
+    finally:
+        _alg_mod._compact_label = orig
+
+
+_lg_dist = distance_transform_edt(_lg_regions[0][1])
+_lg_levels = [_lg_dist > 3 * k for k in range(8) if (_lg_dist > 3 * k).any()]
+check("uint16 labels give the int32 labels' graph",
+      _lg_build(_lg_levels) == _lg_with_int32(_lg_levels))
+# Over 65,535 separate pieces of air: uint16 runs out, int32 takes over.
+_lg_many = np.zeros((560, 560), dtype=bool)
+_lg_many[1:-1:2, 1:-1:2] = True
+_lg_many_levels = [_lg_many, np.zeros_like(_lg_many)]
+_lg_many_levels[1][1:-1:4, 1:-1:4] = True
+check("a level with 77,841 pieces of air falls back to int32 labels",
+      _alg_mod._compact_label(_lg_many_levels[0], structure=np.ones((3, 3), bool))[0].dtype
+      == np.int32
+      and _alg_mod._compact_label(_lg_many_levels[1], structure=np.ones((3, 3), bool))[0].dtype
+      == np.uint16)
+check("and still gives the int32 labels' graph",
+      _lg_build(_lg_many_levels) == _lg_with_int32(_lg_many_levels))
+
+
 print()
 if FAILURES:
     print(f"{len(FAILURES)} FAILURE(S):")

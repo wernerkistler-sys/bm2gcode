@@ -949,7 +949,13 @@ Ordered by expected payoff.
     `distance_transform_edt` writes the nearest-outside indices into an
     int32 array, the exact squared distances are computed from them as
     int32 in row bands, and the float64 distances are gone (square roots
-    are taken on the gathered pixels and windows only).
+    are taken on the gathered pixels and windows only). The level graph
+    labels its material and air as uint16, falling back to int32 where a
+    level has more than 65,535 pieces (`_compact_label`; scipy raises
+    rather than wrapping, and numbers the pieces the same either way):
+    one Onion Skin region job 49 → 42 B/px of its box, Level Clearing
+    with one worker 58 → 50 B/px at 2000×2000 px, identical output on 204
+    cases (Onion Skin chains, Level Clearing, Pocket, Contour).
     Distance transforms come back as float64, nearest-point indices as
     int64, and `medial_axis` builds several float64 and int64 arrays
     internally (most of V-Carving's peak). float32 or int32 where the values

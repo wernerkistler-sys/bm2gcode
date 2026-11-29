@@ -3516,9 +3516,9 @@ class _RegionLabels:
 
 
 # Peak memory of one region's infill job per pixel of its bounding box
-# (measured: about 49 for _onion_skin_chains, 15 for a Zig-Zag region's
+# (measured: about 42 for _onion_skin_chains, 15 for a Zig-Zag region's
 # boundary rings plus its cropped masks).
-_ONION_REGION_BYTES_PER_PX = 64
+_ONION_REGION_BYTES_PER_PX = 56
 _ZIGZAG_REGION_BYTES_PER_PX = 32
 
 
@@ -5856,6 +5856,17 @@ def _extract_z_contours(surface, z_levels, n_grey_levels, cut_direction="Climb")
     return all_z_contours
 
 
+def _compact_label(mask, structure=None):
+    """scipy.ndimage.label of *mask*: (labels, count), the labels as uint16,
+    or as int32 where there are more pieces than uint16 can number. The
+    numbering is the same either way."""
+    from scipy.ndimage import label
+    try:
+        return label(mask, structure=structure, output=np.uint16)
+    except RuntimeError:
+        return label(mask, structure=structure)
+
+
 class _LevelGraph:
     """Which pieces of a stack of nested levels must be cut before which,
     built one level at a time (add_level), shallowest first.
@@ -5912,13 +5923,12 @@ class _LevelGraph:
         node (which a boundary of this same material can't produce) waits
         for every node of a shallower level.
         """
-        from scipy.ndimage import label
 
         H, W = mat.shape
         r_o, c_o = origin
         parents = self.parents
-        L, _ = label(mat, structure=self._EIGHT)
-        D, n_d = label(~mat, structure=self._EIGHT)
+        L, _ = _compact_label(mat, structure=self._EIGHT)
+        D, n_d = _compact_label(~mat, structure=self._EIGHT)
         pairs = []
         for a, b in ((np.s_[:, :-1], np.s_[:, 1:]), (np.s_[:-1, :], np.s_[1:, :])):
             for la, db in ((L[a], D[b]), (L[b], D[a])):
@@ -5938,7 +5948,7 @@ class _LevelGraph:
             there = np.s_[r_lo - r_p:r_hi - r_p, c_lo - c_p:c_hi - c_p]
             # Material one level up lies in material here; outside this
             # window, in the piece along its border, which holds [0, 0].
-            parent_l = np.full(L_p.max() + 1, L[0, 0], np.int64)
+            parent_l = np.full(int(L_p.max()) + 1, L[0, 0], np.int64)
             parent_l[0] = 0
             mat_o = mat_p[there]
             parent_l[L_p[there][mat_o]] = L[here][mat_o]
