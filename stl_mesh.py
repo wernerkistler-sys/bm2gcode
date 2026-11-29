@@ -90,6 +90,13 @@ def _rotation_matrix(rot_x=0, rot_y=0, rot_z=0):
     return _axis_matrix('z', rot_z) @ _axis_matrix('y', rot_y) @ _axis_matrix('x', rot_x)
 
 
+def same_rotation(a, b):
+    """Whether two (rot_x, rot_y, rot_z) quarter-turn triples describe the
+    same orientation; different triples can (e.g. (0, 180, 0) and
+    (180, 0, 180))."""
+    return np.array_equal(_rotation_matrix(*a), _rotation_matrix(*b))
+
+
 def apply_rotation(triangles, rot_x=0, rot_y=0, rot_z=0):
     """Rotate mesh vertices by quarter turns around X, Y, and/or Z.
 

@@ -362,6 +362,22 @@ for mirror, pattern, dd in [("Vertical axis", "Vertical axis", "+45°"),
         check(f"{mirror} through {origin} uses the Registration Holes flip axis",
               same_dir and on_line)
 
+# Import STL's Flip presets turn the mesh over (180°) about the same axes:
+# the rotation is 2 d dᵀ - I for the axis direction d in the XY plane.
+from constants import STL_FLIP_ROTATIONS
+from stl_mesh import _rotation_matrix, same_rotation
+for name, rotation in STL_FLIP_ROTATIONS.items():
+    if name == "None":
+        check("the None flip is no rotation", same_rotation(rotation, (0, 0, 0)))
+        continue
+    _, d = _mirror_axis_mm(name, 120.0, 80.0, "Center")
+    d3 = np.array([d[0], d[1], 0.0])
+    check(f"the {name} flip turns the mesh over about that axis",
+          np.allclose(_rotation_matrix(*rotation), 2.0 * np.outer(d3, d3) - np.eye(3)))
+check("same_rotation matches different triples of one orientation",
+      same_rotation((0, 180, 0), (180, 0, 180))
+      and not same_rotation((0, 180, 0), (180, 0, 0)))
+
 
 # --------------------------------------------------------------------------
 # overhang_masks: gaps enclosed by the source vs. open down to full depth

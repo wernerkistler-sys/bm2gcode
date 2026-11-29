@@ -57,6 +57,19 @@ DIAG_DIRECTIONS   = ["+45°", "−45°"]
 # origin in the named direction.
 LAYER_MIRRORS     = ["None", "Vertical axis", "Horizontal axis",
                      "Diagonal (+45°)", "Diagonal (−45°)"]
+# Import STL flip presets: the quarter-turn (X, Y, Z) rotation that turns the
+# mesh over across each stock flip axis, for importing the back side of a
+# two-sided job. A flip axis lies in the XY plane, so each is a 180° turn about
+# that axis: about Y for the Vertical axis, about X for the Horizontal axis,
+# and about the (1, ±1, 0) diagonals for the Diagonals.
+STL_FLIP_CUSTOM   = "Custom"
+STL_FLIP_ROTATIONS = {
+    "None":            (0, 0, 0),
+    "Vertical axis":   (0, 180, 0),
+    "Horizontal axis": (180, 0, 0),
+    "Diagonal (+45°)": (180, 0, 90),
+    "Diagonal (−45°)": (180, 0, 270),
+}
 BLEND_MODES       = ["Replace", "Merge high", "Merge low", "Add", "Subtract"]
 
 # Process Region modes (Raster Scan, V-Carving). GATING_DEPTH_MAP_CHANGE is

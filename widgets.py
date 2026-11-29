@@ -8,7 +8,8 @@ import re
 
 import numpy as np
 
-from constants import DEFAULT_PREAMBLE, DEFAULT_POSTAMBLE, TOOL_PROFILES
+from constants import (DEFAULT_PREAMBLE, DEFAULT_POSTAMBLE, TOOL_PROFILES,
+                       STL_FLIP_ROTATIONS, STL_FLIP_CUSTOM)
 from tool import UNDERCUT_FIELDS
 from tool_library import (ToolLibrary, ToolDef, Material, CuttingData,
                           new_id, format_value, recommend_cutting,
@@ -2779,6 +2780,7 @@ class ImportSTLDialog(tk.Toplevel):
     After ``wait_window()`` returns, read:
     - ``self.confirmed``                             -- bool
     - ``self.rot_x``, ``self.rot_y``, ``self.rot_z``  -- int, one of 0/90/180/270
+      (the Flip preset only sets these; it isn't returned)
     - ``self.populate_physical``                      -- bool
     """
 
@@ -2805,6 +2807,19 @@ class ImportSTLDialog(tk.Toplevel):
         rot_sf = SectionFrame(outer, "Orientation")
         rot_sf.pack(fill=tk.X, pady=(0, 8))
 
+        # Flip presets set the three rotations for turning the mesh over
+        # across a stock flip axis (the Registration Holes step's axes, for
+        # two-sided jobs); the preset shown follows the rotations, and reads
+        # Custom when they match none of them.
+        flip_row = ttk.Frame(rot_sf)
+        flip_row.pack(fill=tk.X, pady=2)
+        ttk.Label(flip_row, text="Flip", width=20, anchor=tk.W).pack(side=tk.LEFT)
+        self.flip_var = tk.StringVar()
+        ttk.Combobox(flip_row, textvariable=self.flip_var,
+                     values=list(STL_FLIP_ROTATIONS) + [STL_FLIP_CUSTOM],
+                     state="readonly", width=16).pack(side=tk.RIGHT)
+        self._syncing_flip = False
+
         # *rotation* presets the dropdowns (X, Y, Z quarter turns in degrees).
         self.rot_x_var = tk.StringVar(value=str(int(rotation[0]) % 360))
         self.rot_y_var = tk.StringVar(value=str(int(rotation[1]) % 360))
@@ -2821,6 +2836,8 @@ class ImportSTLDialog(tk.Toplevel):
         self.rot_x_var.trace_add("write", self._on_rotation_changed)
         self.rot_y_var.trace_add("write", self._on_rotation_changed)
         self.rot_z_var.trace_add("write", self._on_rotation_changed)
+        self._sync_flip()
+        self.flip_var.trace_add("write", self._on_flip_changed)
 
         # ── Physical Size (only relevant when establishing the base/canvas-
         #    defining source -- appending an STL source onto an existing
@@ -2877,7 +2894,36 @@ class ImportSTLDialog(tk.Toplevel):
         self._preview_var.set(
             f"→ {width_mm:.2f} mm × {height_mm:.2f} mm × {max_depth_mm:.2f} mm")
 
+    def _sync_flip(self):
+        """Show the flip preset matching the current rotations, or Custom."""
+        rotation = self._current_rotation()
+        name = next((n for n, r in STL_FLIP_ROTATIONS.items()
+                     if stl_mesh.same_rotation(r, rotation)), STL_FLIP_CUSTOM)
+        if self.flip_var.get() != name:
+            self._syncing_flip = True
+            try:
+                self.flip_var.set(name)
+            finally:
+                self._syncing_flip = False
+
+    def _on_flip_changed(self, *_):
+        if self._syncing_flip:
+            return
+        rotation = STL_FLIP_ROTATIONS.get(self.flip_var.get())
+        if rotation is None:
+            return  # Custom keeps the rotations as they are
+        self._syncing_flip = True
+        try:
+            for var, deg in zip((self.rot_x_var, self.rot_y_var, self.rot_z_var),
+                                rotation):
+                var.set(str(deg))
+        finally:
+            self._syncing_flip = False
+        self._update_preview()
+
     def _on_rotation_changed(self, *_):
+        if not self._syncing_flip:
+            self._sync_flip()
         self._update_preview()
 
     def _on_import(self):
