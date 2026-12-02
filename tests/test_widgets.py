@@ -92,6 +92,15 @@ else:
     check("no computed steps, no groups",
           export_tool_groups([_info(False, "Ball", 6.0)]) == [])
 
+print("elapsed time")
+sys.path.insert(0, ROOT)
+from widgets import format_elapsed
+check("seconds", format_elapsed(3.14) == "3.1 s")
+check("just under a minute", format_elapsed(59.94) == "59.9 s")
+check("rounds up to a minute", format_elapsed(59.96) == "1 min 00 s")
+check("minutes", format_elapsed(245.4) == "4 min 05 s")
+check("hours", format_elapsed(3723) == "1 h 02 min 03 s")
+
 print("range entry")
 try:
     import tkinter as tk

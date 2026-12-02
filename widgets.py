@@ -5,6 +5,7 @@ import copy
 import math
 import queue
 import re
+import time
 
 import numpy as np
 
@@ -19,13 +20,26 @@ import stl_mesh
 import tool_profile
 
 
+def format_elapsed(seconds: float) -> str:
+    """Elapsed time as "12.3 s", "4 min 05 s" or "1 h 02 min 03 s"."""
+    if round(seconds, 1) < 60:
+        return f"{seconds:.1f} s"
+    total = int(round(seconds))
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    if h:
+        return f"{h} h {m:02d} min {s:02d} s"
+    return f"{m} min {s:02d} s"
+
+
 class ProgressDialog(tk.Toplevel):
     """Modal progress dialog with a scrollable message log, a progress bar,
     a Cancel button (active during computation) and a Close button (enabled
     when computation finishes or is cancelled).  With "Close automatically"
     checked, the dialog destroys itself when computation finishes, unless
     ``close`` was called with ``keep_open=True``; the checkbox state is shared
-    by every dialog of the session.
+    by every dialog of the session.  ``close`` logs the time elapsed since the
+    dialog opened after its final message.
 
     Thread-safe: call ``report(pct, message)`` from any thread.
     The dialog polls an internal queue via ``after()`` so all Tk updates
@@ -67,6 +81,7 @@ class ProgressDialog(tk.Toplevel):
         self._q          = queue.Queue()
         self._cancelled  = False   # set by Cancel button, read by worker via report()
         self._keep_open  = False   # set by close(keep_open=True)
+        self._started    = time.monotonic()
         self._auto_close_var = tk.BooleanVar(value=ProgressDialog._auto_close)
 
         # ── Layout ────────────────────────────────────────────────────
@@ -138,12 +153,15 @@ class ProgressDialog(tk.Toplevel):
 
     def close(self, final_message: str = "Completed.", keep_open: bool = False):
         """Signal that computation has finished.  Appends ``final_message``
-        to the log, disables Cancel, and enables Close.  The dialog is
-        destroyed right away if "Close automatically" is checked and
-        ``keep_open`` is false; otherwise the user closes it with Close."""
+        and the time elapsed since the dialog opened to the log, disables
+        Cancel, and enables Close.  The dialog is destroyed right away if
+        "Close automatically" is checked and ``keep_open`` is false;
+        otherwise the user closes it with Close."""
         self._keep_open = keep_open
         self._q.put(None)           # sentinel: computation done
         self._q.put((100.0, final_message))
+        elapsed = format_elapsed(time.monotonic() - self._started)
+        self._q.put((100.0, f"Elapsed time: {elapsed}"))
 
     # ------------------------------------------------------------------ #
     def _on_cancel(self):
