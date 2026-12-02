@@ -331,6 +331,16 @@ def _segment_free(field, p, q, thr):
     return bool(np.all(_sample(field, p + (q - p) * t) >= thr))
 
 
+def _length_below(field, p, q, thr):
+    """Length (px) of the straight line p->q along which *field* (bilinear)
+    lies below thr, sampled at most half a pixel apart."""
+    p, q = np.asarray(p, np.float64), np.asarray(q, np.float64)
+    length = float(np.hypot(*(q - p)))
+    n = max(2, int(np.ceil(length / 0.5)) + 1)
+    t = np.linspace(0.0, 1.0, n)[:, None]
+    return length * float(np.mean(_sample(field, p + (q - p) * t) < thr))
+
+
 def _bridge_gaps(pts, in_u, closed, max_len):
     """in_u with every stretch outside the zone that lies between two points
     inside it and spans at most max_len of contour arc length marked inside.
@@ -740,8 +750,13 @@ def compute_undercut_toolpath(
             # Ring j lies where edt = j * step_px (the waterline, j = 0, at
             # g's zero contour). Once ring j is cut, every free point
             # outside clear sky with edt >= j * step_px has been swept;
-            # in clear sky nothing is left to cut.
-            room = np.where(lev.g_sky >= -eps, ROOM_SKY, edt)
+            # in clear sky nothing is left to cut, and neither is it with
+            # Open undercuts "air" where the head can't be in enclosed air
+            # (the back has cut that air already).
+            clear = lev.g_sky >= -eps
+            if target_crop is not None:
+                clear |= target_crop <= 0.0
+            room = np.where(clear, ROOM_SKY, edt)
             # Connected undercut regions of this level: a way back stays in
             # one, so regions are still cut one after the other.
             u_lab, _ = label(u_crop, structure=np.ones((3, 3), bool))
@@ -813,6 +828,17 @@ def compute_undercut_toolpath(
                 cur = cur_lead = None
                 cur_after.clear()
 
+            def onto_ring_ok(p, q, j):
+                """True if the straight move p->q onto ring j crosses
+                material the region's cut rings haven't swept yet (room
+                below the ring cut last) only for about the distance to
+                ring j, with a step-over and a pixel to spare for a slanted
+                approach: a move along the rings would cut the next ring's
+                material ahead of it."""
+                j_last = cut_runs[-1][0]
+                return (_length_below(room, p, q, j_last * step_px - 0.5)
+                        <= (j_last - j + 1) * step_px + 1.0)
+
             def route_back(pts, closed, j):
                 """A way from the chain's end to the run *pts* of ring j
                 along an open run cut earlier at this level, traversed
@@ -852,8 +878,7 @@ def compute_undercut_toolpath(
                         if total > budget:
                             continue
                         if (_segment_free(lev.g, start, q, thr_link)
-                                and _segment_free(room, start, q,
-                                                  j * step_px - 0.5)):
+                                and onto_ring_ok(start, q, j)):
                             return arc[::-1], (int(k) if closed else None), ci
                 return None
 
@@ -897,11 +922,13 @@ def compute_undercut_toolpath(
                                 for k in np.argsort(dd)[:12]:
                                     if dd[k] > link_max_px:
                                         break
-                                    if _segment_free(lev.g, cur_pos, pts[k], thr_link):
+                                    if (_segment_free(lev.g, cur_pos, pts[k], thr_link)
+                                            and onto_ring_ok(cur_pos, pts[k], j)):
                                         seam, linked = int(k), True
                                         break
                             elif (np.hypot(*(pts[0] - cur_pos)) <= link_max_px
-                                  and _segment_free(lev.g, cur_pos, pts[0], thr_link)):
+                                  and _segment_free(lev.g, cur_pos, pts[0], thr_link)
+                                  and onto_ring_ok(cur_pos, pts[0], j)):
                                 linked = True
                             if not linked:
                                 back = route_back(pts, closed, j)

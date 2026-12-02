@@ -1031,22 +1031,61 @@ check("Climb, slow rapid: goes back instead of retracting",
 check("Climb, slow rapid: no tool/part collision",
       collisions(tp_lc, tool_l2, 0.15, solid=ledge_solid) == 0)
 # Climb keeps the block (-x) on the right, so cuts under the ledge run -y.
-# Every move back (+y) runs at least half a step-over (0.15 mm) further out
-# than the cut before it.
+# Every other move across the ledge's middle (y = 20) -- a move back or a
+# link to the next stretch, slanted or not -- crosses it at least half a
+# step-over (0.15 mm) further out than the cut before it, so it never cuts
+# the next ring's material ahead of that ring.
 _clear_ok, _n_back = True, 0
 for s in tp_lc.segments:
     a = np.array(s)
     last_cut_x = None
     for p, q in zip(a[:-1], a[1:]):
-        if not min(p[1], q[1]) < 20.0 < max(p[1], q[1]) or abs(q[0] - p[0]) > 0.2:
+        if not min(p[1], q[1]) < 20.0 < max(p[1], q[1]):
             continue
-        if q[1] < p[1]:
-            last_cut_x = max(p[0], q[0])
+        x20 = p[0] + (q[0] - p[0]) * (20.0 - p[1]) / (q[1] - p[1])
+        if q[1] < p[1] and abs(q[0] - p[0]) <= 0.2:
+            last_cut_x = x20
         elif last_cut_x is not None:
             _n_back += 1
-            _clear_ok &= min(p[0], q[0]) >= last_cut_x + 0.15 - 0.03
-check("Climb: moves back keep half a step-over from the wall just cut",
+            _clear_ok &= x20 >= last_cut_x + 0.15 - 0.03
+check("Climb: moves back and links keep half a step-over from the wall just cut",
       _n_back > 0 and _clear_ok)
+
+
+print("undercut toolpath: links onto a longer stretch")
+# A straight ledge along the whole wall whose gap is enclosed only in a fan
+# that widens toward the wall, open below elsewhere; with Open undercuts
+# "air" every stretch is cut only where the head reaches enclosed air, so
+# each one nearer the wall is longer at both ends. A straight link from one
+# stretch's end to the next one's start would run along the band the next
+# stretch cuts; every move against the cut direction stays outside it.
+_fledge = (_lx > 25) & (_lx <= 31) & (_ly >= 5) & (_ly <= 35)
+_fblock = (_lx >= 10) & (_lx <= 25) & (_ly >= 5) & (_ly <= 35)
+_fenc = _fledge & (np.abs(_ly - 20.0) <= 2.0 + (31.0 - _lx) * 2.0)
+depth_f = np.where(_fblock | _fledge, 0.0, 1.0).astype(np.float32)
+_pix = np.flatnonzero(_fledge.ravel())
+gaps_f = Gaps.from_lists((_ln, _ln), _pix, np.full(_pix.size, 0.1),
+                         np.where(_fenc.ravel()[_pix], 0.8, 1.0))
+tp_f = compute_undercut_toolpath(depth_f, gaps_f, tool_l2, 1.0, 5.0, _LH, _LS, _LS,
+                                 previous_result=depth_f.copy(), cut_direction="Climb",
+                                 open_undercuts="air", z_safe=10.0, feed_rapid=1500.0)
+_n_back, _clear_ok = 0, True
+for s in tp_f.segments:
+    a = np.array(s)
+    last_cut_x = None
+    for p, q in zip(a[:-1], a[1:]):
+        if not min(p[1], q[1]) < 20.0 < max(p[1], q[1]):
+            continue
+        x20 = p[0] + (q[0] - p[0]) * (20.0 - p[1]) / (q[1] - p[1])
+        if q[1] < p[1] and abs(q[0] - p[0]) <= 0.2:
+            last_cut_x = x20
+        elif last_cut_x is not None:
+            _n_back += 1
+            _clear_ok &= x20 >= last_cut_x + 0.15 - 0.03
+check("growing stretches: links never cut ahead of the next stretch",
+      _n_back > 0 and _clear_ok)
+check("growing stretches: fewer chains than stretches",
+      len(tp_f.segments) < 2 * len({s[0][2] for s in tp_f.segments}))
 
 
 print("undercut toolpath: going back stays in one undercut region")
