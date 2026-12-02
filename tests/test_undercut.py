@@ -991,6 +991,92 @@ check("non-square pixels: undercut_reach on the input grid",
       tp_ns.undercut_reach.shape == depth_ns.shape and tp_ns.undercut_reach.any())
 
 
+print("undercut toolpath: open stretches under a narrow ledge")
+# A block with a 4 mm wide ledge on its +x face: every ring under the ledge
+# is an open stretch along y, ending in clear sky on both sides.
+_LS, _LP, _LH = 40.0, 10.0, 10.0
+_ln = int(_LS * _LP)
+_lr, _lc = np.mgrid[0:_ln, 0:_ln]
+_lx, _ly = _lc / _LP, (_ln - 1 - _lr) / _LP
+_lblock = (_lx >= 10) & (_lx <= 25) & (_ly >= 10) & (_ly <= 30)
+_lledge = (_lx > 25) & (_lx <= 29) & (_ly >= 18) & (_ly <= 22)
+depth_l = np.where(_lblock | _lledge, 0.0, 1.0).astype(np.float32)
+_pix = np.flatnonzero(_lledge.ravel())
+gaps_l = Gaps.from_lists((_ln, _ln), _pix, np.full(_pix.size, 0.1), np.ones(_pix.size))
+tool_l2 = lollipop(neck=2.0)
+
+
+def ledge_solid(xs, ys, zs):
+    b = (xs >= 10) & (xs <= 25) & (ys >= 10) & (ys <= 30)
+    l = (xs > 25) & (xs <= 29) & (ys >= 18) & (ys <= 22)
+    return (zs < -_LH) | (b & (zs <= 0)) | (l & (zs <= 0) & (zs >= -1.0))
+
+
+def ledge_path(cd, **kw):
+    return compute_undercut_toolpath(depth_l, gaps_l, tool_l2, 1.0, 5.0, _LH, _LS, _LS,
+                                     previous_result=depth_l.copy(), cut_direction=cd, **kw)
+
+
+tp_le = ledge_path("Either")
+_n_lev = len({s[0][2] for s in tp_le.segments})
+check("Either: stretches run back and forth, one chain per level",
+      _n_lev > 1 and len(tp_le.segments) == _n_lev)
+check("Either: no tool/part collision", collisions(tp_le, tool_l2, 0.15, solid=ledge_solid) == 0)
+tp_lc0 = ledge_path("Climb")
+check("Climb, default feeds: a retract is cheaper than going back",
+      len(tp_lc0.segments) > 3 * _n_lev)
+tp_lc = ledge_path("Climb", z_safe=10.0, feed_rapid=1500.0)
+check("Climb, slow rapid: goes back instead of retracting",
+      len(tp_lc.segments) < len(tp_lc0.segments) // 2)
+check("Climb, slow rapid: no tool/part collision",
+      collisions(tp_lc, tool_l2, 0.15, solid=ledge_solid) == 0)
+# Climb keeps the block (-x) on the right, so cuts under the ledge run -y.
+# Every move back (+y) runs at least half a step-over (0.15 mm) further out
+# than the cut before it.
+_clear_ok, _n_back = True, 0
+for s in tp_lc.segments:
+    a = np.array(s)
+    last_cut_x = None
+    for p, q in zip(a[:-1], a[1:]):
+        if not min(p[1], q[1]) < 20.0 < max(p[1], q[1]) or abs(q[0] - p[0]) > 0.2:
+            continue
+        if q[1] < p[1]:
+            last_cut_x = max(p[0], q[0])
+        elif last_cut_x is not None:
+            _n_back += 1
+            _clear_ok &= min(p[0], q[0]) >= last_cut_x + 0.15 - 0.03
+check("Climb: moves back keep half a step-over from the wall just cut",
+      _n_back > 0 and _clear_ok)
+
+
+print("undercut toolpath: going back stays in one undercut region")
+# Two blocks 12 mm apart, each with a narrow ledge on its +x face: two
+# undercut regions in one window. Going back pays off at this rapid, but
+# never along the other region's stretches, so the regions are cut one after
+# the other, each top-down: the depth rises once, between them.
+_TS = 50.0
+_tn = int(_TS * _LP)
+_tr, _tc = np.mgrid[0:_tn, 0:_tn]
+_tx, _ty = _tc / _LP, (_tn - 1 - _tr) / _LP
+_tblocks = (_tx >= 10) & (_tx <= 25) & (((_ty >= 5) & (_ty <= 20)) | ((_ty >= 32) & (_ty <= 47)))
+_tledges = (_tx > 25) & (_tx <= 29) & (((_ty >= 14) & (_ty <= 18)) | ((_ty >= 34) & (_ty <= 38)))
+depth_2 = np.where(_tblocks | _tledges, 0.0, 1.0).astype(np.float32)
+_pix = np.flatnonzero(_tledges.ravel())
+gaps_2 = Gaps.from_lists((_tn, _tn), _pix, np.full(_pix.size, 0.1), np.ones(_pix.size))
+tp_2 = compute_undercut_toolpath(depth_2, gaps_2, tool_l2, 1.0, 5.0, _LH, _TS, _TS,
+                                 previous_result=depth_2.copy(), cut_direction="Climb",
+                                 z_safe=20.0, feed_rapid=1500.0)
+_z2 = [s[0][2] for s in tp_2.segments]
+check("two regions: cut one after the other, each top-down",
+      len(_z2) > 2 and sum(b > a + 1e-9 for a, b in zip(_z2, _z2[1:])) == 1)
+# Chains are built region by region: with Either, each region's stretches
+# at one level form one chain, although the window holds both regions.
+tp_2e = compute_undercut_toolpath(depth_2, gaps_2, tool_l2, 1.0, 5.0, _LH, _TS, _TS,
+                                  previous_result=depth_2.copy(), cut_direction="Either")
+check("two regions, Either: one chain per region and level",
+      len(tp_2e.segments) == 2 * len({s[0][2] for s in tp_2e.segments}))
+
+
 print("undercut toolpath: Z range")
 tp_zf = compute_undercut_toolpath(depth, gaps, tool, 0.5, 30.0, HC, SIZE_MM, SIZE_MM,
                                   previous_result=prev, z_range=(0.0, 1.0))

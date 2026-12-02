@@ -26,6 +26,10 @@ NECK = 1.0e6    # tool top over the neck: the neck runs up without end
 MAX_BANDS = 8   # underside-height bands a footprint is split into at most
 TOP_EPS = 1e-6  # a gap ceiling this close to the top surface opens to the sky
 OPEN_BOTTOM_TOL = 1e-4  # a gap floor this close to full depth is open below
+# Least distance (px) between a path back and the wall just cut: a traced
+# contour and its simplification each lie within about a pixel of the ring.
+RETRACE_CLEARANCE_PX = 2.0
+ROOM_SKY = 1.0e6  # room of a clear-sky point: nothing there is left to cut
 
 
 def equivalent_2p5d_tool(tool):
@@ -481,6 +485,16 @@ class _Level:
                 return best[0], path + (b0, b2)
         return None
 
+    def escape_estimate(self, q):
+        """Estimated escape cost (px) from point q to open sky, at most the
+        cost connect() finds, or inf."""
+        if not self.reachable:
+            return math.inf
+        H, W = self.g.shape
+        r = min(max(int(round(q[0])), 0), H - 1)
+        c = min(max(int(round(q[1])), 0), W - 1)
+        return float(self.cum_near[r, c])
+
     def seam_order(self, pts):
         """Indices of a closed ring's points, cheapest estimated escape
         first."""
@@ -652,6 +666,11 @@ def compute_undercut_toolpath(
     step_px = max(stepover_pct / 100.0 * tool.diameter_mm * px_per_mm, 1.0)
     max_rings = int(np.ceil(tool.diameter_mm * px_per_mm / step_px)) + 2
     reverse = (cut_direction == "Climb")
+    either = (cut_direction == "Either")
+    # A path back keeps half a step-over from the wall just cut, and never
+    # less than RETRACE_CLEARANCE_PX: so many rings outside the last one.
+    back_rings = int(math.ceil(max(0.5 * step_px, RETRACE_CLEARANCE_PX) / step_px - 1e-9))
+    rapid_ratio = feed_rate / feed_rapid if feed_rapid > 0 else 0.0
     thr_link = -2.0 * eps - 1e-9
 
     chains = []          # dict(level, pts (global row, col), lead mask)
@@ -718,6 +737,24 @@ def compute_undercut_toolpath(
 
             # Rings, outermost (nearest open sky) first, waterline last.
             edt = distance_transform_edt(lev.free)
+            # Ring j lies where edt = j * step_px (the waterline, j = 0, at
+            # g's zero contour). Once ring j is cut, every free point
+            # outside clear sky with edt >= j * step_px has been swept;
+            # in clear sky nothing is left to cut.
+            room = np.where(lev.g_sky >= -eps, ROOM_SKY, edt)
+            # Connected undercut regions of this level: a way back stays in
+            # one, so regions are still cut one after the other.
+            u_lab, _ = label(u_crop, structure=np.ones((3, 3), bool))
+            u_near = distance_transform_edt(u_lab == 0, return_distances=False,
+                                            return_indices=True)
+
+            def run_region(pts):
+                """The region most of *pts* lie in, each point taken at its
+                nearest undercut pixel (contours run on sub-pixel points
+                along the region's edge)."""
+                r = np.clip(np.rint(pts[:, 0]).astype(np.int64), 0, u_lab.shape[0] - 1)
+                c = np.clip(np.rint(pts[:, 1]).astype(np.int64), 0, u_lab.shape[1] - 1)
+                return int(np.bincount(u_lab[u_near[0][r, c], u_near[1][r, c]]).argmax())
             ring_runs = []
             for j in range(max_rings, -1, -1):
                 raw = (find_contours(lev.g, -eps) if j == 0
@@ -741,15 +778,21 @@ def compute_undercut_toolpath(
                         continue
                     runs_j.extend(_split_runs(c, in_u, closed, link_max_px))
                 if runs_j:
-                    ring_runs.append(runs_j)
+                    ring_runs.append((j, runs_j))
             if not ring_runs:
                 continue
 
             # Chains: greedy nearest within each ring, linked straight when
-            # the link stays free and short, else escaped to open sky.
+            # the link stays free and short, else back along an open run
+            # cut earlier at this level when that is cheaper than an
+            # escape, else escaped to open sky.
             cur = None          # current chain's points (crop coords)
             cur_lead = None     # per point: on a lead path to or from open sky
             cur_pos = None
+            # Runs cut at this level so far, in cutting order: (j, points as
+            # cut, length, closed, index of the chain that cuts them, region).
+            cut_runs = []
+            cur_after = set()   # earlier chains the current one goes back along
 
             def close_chain():
                 nonlocal cur, cur_lead
@@ -765,70 +808,144 @@ def compute_undercut_toolpath(
                 pts = np.vstack([cur, tail])
                 chains.append({'level': li,
                                'pts': pts + (r0, c0),
-                               'lead': np.concatenate([cur_lead, tail_lead])})
+                               'lead': np.concatenate([cur_lead, tail_lead]),
+                               'after': sorted(cur_after)})
                 cur = cur_lead = None
+                cur_after.clear()
 
-            for runs_j in ring_runs:
-                remaining = list(runs_j)
-                while remaining:
-                    # Pick the nearest run (any point of a closed ring).
-                    if cur_pos is None:
-                        pick, seam = 0, None
+            def route_back(pts, closed, j):
+                """A way from the chain's end to the run *pts* of ring j
+                along an open run cut earlier at this level, traversed
+                backwards, at least back_rings rings outside the ring cut
+                last, so the tool keeps its clearance from the wall just cut
+                and moves only through swept material. The run gone back
+                along lies in the region of the run cut last, which is the
+                region of *pts* (chains are built one region at a time).
+                Taken only when its
+                length is below the escape, retract, rapid, plunge and
+                lead-in it replaces. Returns (points, seam, index of the
+                chain that cut the run) or None."""
+                if not cut_runs:
+                    return None
+                j_last, region = cut_runs[-1][0], cut_runs[-1][5]
+                est_out = lev.escape_estimate(cur_pos)
+                cands = sorted(
+                    (np.hypot(*(arc[-1] - cur_pos)) + length, n, arc, ci)
+                    for n, (jm, arc, length, is_closed, ci, rg) in enumerate(cut_runs)
+                    if not is_closed and jm >= j_last + back_rings and rg == region)
+                for back_len, _, arc, ci in cands[:8]:
+                    if not (_segment_free(lev.g, cur_pos, arc[-1], thr_link)
+                            and _segment_free(room, cur_pos, arc[-1],
+                                              j_last * step_px - 0.5)):
+                        continue
+                    start = arc[0]
+                    if closed:
+                        dd = np.hypot(pts[:, 0] - start[0], pts[:, 1] - start[1])
+                        ks = np.argsort(dd)[:12]
                     else:
-                        best = None
-                        for i, (pts, closed) in enumerate(remaining):
-                            cand = pts if closed else pts[:1]
-                            dd = np.hypot(cand[:, 0] - cur_pos[0], cand[:, 1] - cur_pos[1])
-                            k = int(np.argmin(dd))
-                            if best is None or dd[k] < best[0]:
-                                best = (dd[k], i, k if closed else None)
-                        _, pick, seam = best
-                    pts, closed = remaining.pop(pick)
+                        ks = [0]
+                    for k in ks:
+                        q = pts[k]
+                        total = back_len + np.hypot(*(q - start))
+                        budget = (link_max_px + est_out + lev.escape_estimate(q)
+                                  + np.hypot(*(q - cur_pos)) * rapid_ratio)
+                        if total > budget:
+                            continue
+                        if (_segment_free(lev.g, start, q, thr_link)
+                                and _segment_free(room, start, q,
+                                                  j * step_px - 0.5)):
+                            return arc[::-1], (int(k) if closed else None), ci
+                return None
 
-                    linked = False
-                    if cur is not None:
-                        if closed:
-                            dd = np.hypot(pts[:, 0] - cur_pos[0], pts[:, 1] - cur_pos[1])
-                            for k in np.argsort(dd)[:12]:
-                                if dd[k] > link_max_px:
-                                    break
-                                if _segment_free(lev.g, cur_pos, pts[k], thr_link):
-                                    seam, linked = int(k), True
-                                    break
-                        elif (np.hypot(*(pts[0] - cur_pos)) <= link_max_px
-                              and _segment_free(lev.g, cur_pos, pts[0], thr_link)):
-                            linked = True
-                    if not linked:
-                        close_chain()
-                        if closed:
-                            order, est = lev.seam_order(pts)
-                            seam = None
-                            for k in order[:8]:
-                                if not np.isfinite(est[k]):
-                                    break
-                                if lev.connect(pts[k]) is not None:
-                                    seam = int(k)
-                                    break
-                            if seam is None:
+            # Chains are built one region at a time, its rings outermost
+            # first, so a region's adjacent stretches follow each other and
+            # can be linked; built ring by ring across the regions, they
+            # would be separated by the other regions' stretches.
+            by_region = {}
+            for j, runs_j in ring_runs:
+                for run in runs_j:
+                    by_region.setdefault(run_region(run[0]), {}).setdefault(j, []).append(run)
+            for region in sorted(by_region):
+                close_chain()
+                cur_pos = None
+                for j in sorted(by_region[region], reverse=True):
+                    remaining = list(by_region[region][j])
+                    while remaining:
+                        # Pick the nearest run (any point of a closed ring; with
+                        # Either, either end of an open one).
+                        if cur_pos is None:
+                            pick, seam, flip = 0, None, False
+                        else:
+                            best = None
+                            for i, (pts, closed) in enumerate(remaining):
+                                cand = (pts if closed else
+                                        pts[[0, -1]] if either else pts[:1])
+                                dd = np.hypot(cand[:, 0] - cur_pos[0], cand[:, 1] - cur_pos[1])
+                                k = int(np.argmin(dd))
+                                if best is None or dd[k] < best[0]:
+                                    best = (dd[k], i, k if closed else None,
+                                            not closed and k == 1)
+                            _, pick, seam, flip = best
+                        pts, closed = remaining.pop(pick)
+                        if flip:
+                            pts = pts[::-1]
+
+                        linked, via = False, None
+                        if cur is not None:
+                            if closed:
+                                dd = np.hypot(pts[:, 0] - cur_pos[0], pts[:, 1] - cur_pos[1])
+                                for k in np.argsort(dd)[:12]:
+                                    if dd[k] > link_max_px:
+                                        break
+                                    if _segment_free(lev.g, cur_pos, pts[k], thr_link):
+                                        seam, linked = int(k), True
+                                        break
+                            elif (np.hypot(*(pts[0] - cur_pos)) <= link_max_px
+                                  and _segment_free(lev.g, cur_pos, pts[0], thr_link)):
+                                linked = True
+                            if not linked:
+                                back = route_back(pts, closed, j)
+                                if back is not None:
+                                    via, back_seam, ci = back
+                                    linked = True
+                                    if ci != len(chains):
+                                        cur_after.add(ci)
+                                    if closed:
+                                        seam = back_seam
+                        if not linked:
+                            close_chain()
+                            if closed:
+                                order, est = lev.seam_order(pts)
+                                seam = None
+                                for k in order[:8]:
+                                    if not np.isfinite(est[k]):
+                                        break
+                                    if lev.connect(pts[k]) is not None:
+                                        seam = int(k)
+                                        break
+                                if seam is None:
+                                    n_unreachable += 1
+                                    continue
+                            route = lev.connect(pts[seam] if closed else pts[0])
+                            if route is None:
                                 n_unreachable += 1
                                 continue
-                        route = lev.connect(pts[seam] if closed else pts[0])
-                        if route is None:
-                            n_unreachable += 1
-                            continue
-                    if closed:
-                        ring = np.vstack([np.roll(pts, -seam, axis=0),
-                                          np.roll(pts, -seam, axis=0)[:1]])
-                    else:
-                        ring = pts
-                    if linked:
-                        cur = np.vstack([cur, ring])
-                        cur_lead = np.concatenate([cur_lead, np.zeros(len(ring), bool)])
-                    else:
-                        cur = np.vstack([route[1], ring])
-                        cur_lead = np.concatenate([np.ones(len(route[1]), bool),
-                                                   np.zeros(len(ring), bool)])
-                    cur_pos = cur[-1]
+                        if closed:
+                            ring = np.vstack([np.roll(pts, -seam, axis=0),
+                                              np.roll(pts, -seam, axis=0)[:1]])
+                        else:
+                            ring = pts
+                        if linked:
+                            add = ring if via is None else np.vstack([via, ring])
+                            cur = np.vstack([cur, add])
+                            cur_lead = np.concatenate([cur_lead, np.zeros(len(add), bool)])
+                        else:
+                            cur = np.vstack([route[1], ring])
+                            cur_lead = np.concatenate([np.ones(len(route[1]), bool),
+                                                       np.zeros(len(ring), bool)])
+                        cut_runs.append((j, ring, float(np.hypot(*np.diff(ring, axis=0).T).sum()),
+                                         closed, len(chains), region))
+                        cur_pos = cur[-1]
             close_chain()
 
     if n_unreachable:
@@ -857,6 +974,14 @@ def compute_undercut_toolpath(
             c = np.clip(np.rint(cut[:, 1]).astype(np.int64), 0, W - 1)
             regions = lab[near_r[r, c], near_c[r, c]]
             ch['region'] = int(np.bincount(regions).argmax())
+        # A chain goes back only along runs of its own level's region, so
+        # it almost always shares their chains' region; where it doesn't,
+        # it joins the region of the earliest of them, which keeps it after
+        # them in cutting order. Chains are visited in creation order, so a
+        # chain it depends on has its final region already.
+        for ch in chains:
+            if ch['after']:
+                ch['region'] = chains[ch['after'][0]]['region']
         by_region = {}
         for i, ch in enumerate(chains):
             by_region.setdefault(ch['region'], []).append(i)
