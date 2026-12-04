@@ -65,7 +65,7 @@ from algorithms import (compute_raster_toolpath, compute_vcarve_toolpath,
                         compute_registration_holes_toolpath, registration_hole_centers,
                         registration_flip_axis, registration_auto_spacing,
                         depth_map_change, depth_map_change_reference)
-from tool import Tool, UNDERCUT_PROFILES
+from tool import Tool, UNDERCUT_PROFILES, tool_code
 from erosion_cache import ErosionCache
 import staleness
 import view_raster
@@ -1090,9 +1090,9 @@ class GCodeGeneratorApp:
 
         tab = ttk.Frame(self._steps_nb, padding=(8, 6))
         if insert_at < len(self._steps_nb.tabs()):
-            self._steps_nb.insert(insert_at, tab, text=f"Step {insert_at + 1}")
+            self._steps_nb.insert(insert_at, tab, text=f"{insert_at + 1}")
         else:
-            self._steps_nb.add(tab, text=f"Step {insert_at + 1}")
+            self._steps_nb.add(tab, text=f"{insert_at + 1}")
 
         # source_visibility is a list index-aligned with self.layers (True =
         # visible in this step); cloned from src when adding after an
@@ -1115,8 +1115,7 @@ class GCodeGeneratorApp:
             self._copy_step_settings(src, step)
 
         # Renumber tabs that shifted due to the insertion.
-        for i in range(insert_at + 1, len(self.steps)):
-            self._steps_nb.tab(self.steps[i]['tab'], text=f"Step {i + 1}")
+        self._relabel_step_tabs()
 
         # 2×2 button grid — all four buttons share equal width and height
         ttk.Button(bf, text="Compute",
@@ -1208,8 +1207,7 @@ class GCodeGeneratorApp:
         self.steps.pop(idx)
         self.toolpaths.pop(idx)
         # Renumber remaining tabs and info lines
-        for i, s in enumerate(self.steps):
-            self._steps_nb.tab(s['tab'], text=f"Step {i + 1}")
+        self._relabel_step_tabs()
         self._refresh_step_infos()
 
         self._highlight_selected_step_info()
@@ -2051,6 +2049,18 @@ class GCodeGeneratorApp:
                     step['library_tool_id_var'], step['library_tool_name_var']):
             var.trace_add("write", _on_tool_value_changed)
         self._refresh_library_link(step)
+
+        for var in (step['profile_var'], step['diameter'].committed_var,
+                    step['vbit_angle'].committed_var):
+            var.trace_add("write", lambda *_: self._relabel_step_tabs())
+
+    def _relabel_step_tabs(self):
+        """Label each step tab with its number and its tool's code, e.g.
+        "3 EM6" or "4 VB60°"."""
+        for i, step in enumerate(self.steps):
+            code = tool_code(step['profile_var'].get(), step['diameter'].get(),
+                             step['vbit_angle'].get())
+            self._steps_nb.tab(step['tab'], text=f"{i + 1} {code}")
 
     def _reset_step_widgets(self, step):
         """Reset a step's widgets to DEFAULTS."""

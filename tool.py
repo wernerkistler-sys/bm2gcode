@@ -58,3 +58,26 @@ def undercut_geometry_error(tool):
             return ("Dovetail head is narrower than the neck at its top; "
                     "reduce the head height or neck diameter.")
     return None
+
+
+# Two-letter codes naming each profile on the step tabs.
+PROFILE_CODES = {"End Mill": "EM", "Ball": "BM", "V-Bit": "VB", "Custom": "SP",
+                 "Lollipop": "LP", "T-Slot": "TS", "Dovetail": "DT"}
+
+
+def _short_number(x):
+    s = f"{float(x):.3f}".rstrip('0').rstrip('.')
+    return s if s not in ('', '-0') else '0'
+
+
+def tool_code(profile, diameter_mm, vbit_angle_deg=None):
+    """A short name for a tool: its profile's two-letter code followed by
+    the diameter in mm ("EM6", "BM3.175"), or for a V-bit by its included
+    angle ("VB60°"). A value that is missing or not a number is left out."""
+    code = PROFILE_CODES.get(profile, "??")
+    value = vbit_angle_deg if profile == "V-Bit" else diameter_mm
+    try:
+        number = _short_number(value)
+    except (TypeError, ValueError):
+        return code
+    return f"{code}{number}°" if profile == "V-Bit" else f"{code}{number}"
