@@ -102,6 +102,21 @@ check("a step whose fields don't parse is outdated",
 cur = step_currency([computed(None, False, 1, None, tp_fp="a")])
 check("an invalid fingerprint never matches", not cur[0].cuts_current)
 
+# Step 1 edited, step 2 (not reading it) keeps its cuts but its preview is
+# outdated; step 3 (reading step 2) then computed fresh against it.
+cur = step_currency([computed("a2", False, 1, None, tp_fp="a"),
+                     computed("b", False, 2, 1),
+                     computed("c", True, 6, 2)])
+check("a fresh step reading an outdated preview has outdated cuts",
+      not cur[2].cuts_current and not cur[2].result_current)
+check("... with its own inputs current and the prior result not",
+      cur[2].own_current and not cur[2].prior_current)
+check("an edited step's own inputs are not current",
+      not cur[0].own_current and cur[0].prior_current)
+cur = step_currency(recomputed[:1] + chain[1:])
+check("a step whose previous step was recomputed keeps its own inputs",
+      cur[1].own_current and cur[1].prior_current and not cur[1].cuts_current)
+
 # Removing step 2 of 3: the old step 3 now follows step 1, which it was
 # not computed against.
 cur = step_currency([chain[0], chain[2]])

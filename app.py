@@ -3018,7 +3018,8 @@ class GCodeGeneratorApp:
     def _refresh_step_infos(self):
         """Set every step's info line: its number, then 'not computed' or
         the stats _show_step_stats last recorded, marked where the toolpath
-        is outdated or only its result map is (see staleness.py)."""
+        is outdated, with the reason, or only its result map is (see
+        staleness.py)."""
         currency = self._step_currency()
         for i, (step, tp, cur) in enumerate(zip(self.steps, self.toolpaths, currency)):
             var = step.get('info_var')
@@ -3028,8 +3029,12 @@ class GCodeGeneratorApp:
                 text = f"Step {i + 1}: not computed"
             else:
                 text = f"Step {i + 1}: {step.get('_info_stats', 'computed')}"
-                if not cur.cuts_current:
+                if not cur.own_current:
                     text += "\n⚠ Outdated: inputs changed since computed"
+                elif not cur.cuts_current and not cur.prior_current:
+                    text += "\n⚠ Outdated: computed from an outdated earlier result"
+                elif not cur.cuts_current:
+                    text += f"\n⚠ Outdated: Step {i} changed since computed"
                 elif not cur.result_current:
                     text += "\nⓘ Preview outdated: an earlier step changed"
             if var.get() != text:

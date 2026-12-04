@@ -70,6 +70,8 @@ class StepState(NamedTuple):
 class StepCurrency(NamedTuple):
     result_current: bool   # result map (and so the next step's input) is current
     cuts_current:   bool   # toolpath / G-code is current
+    own_current:    bool = True    # own inputs unchanged since computed
+    prior_current:  bool = True    # previous step's result is current
 
 
 def step_currency(states: List[StepState]) -> List[StepCurrency]:
@@ -84,7 +86,8 @@ def step_currency(states: List[StepState]) -> List[StepCurrency]:
         prior_ok = prev_result_current and s.tp_prior_serial == prev_serial
         result_current = own and prior_ok
         out.append(StepCurrency(result_current,
-                                own and (prior_ok or not s.reads_prior)))
+                                own and (prior_ok or not s.reads_prior),
+                                own, prev_result_current))
         prev_serial = s.tp_serial if s.computed else None
         prev_result_current = result_current
     return out
