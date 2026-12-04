@@ -1,6 +1,7 @@
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk, filedialog, messagebox, simpledialog
+import contextlib
 import copy
 import dataclasses
 import datetime
@@ -158,6 +159,8 @@ class GCodeGeneratorApp:
         self._last_min_px_per_mm = float(DEFAULTS["min_px_per_mm"])  # see _on_min_px_per_mm_changed
         self._applying_project = False   # see _confirm_canvas_shape
         self._stl_placement_pending = None   # after_idle id, see _schedule_stl_placement
+        self._stl_placement_deferred = False   # see _run_stl_placement
+        self._busy_depth = 0   # nesting of _busy blocks
         self.steps     = []   # list of step-widget dicts, built by _build_sidebar
         self.toolpaths = []   # list of ToolPath|None, parallel to self.steps
         # ToolPath.compute_serial source (see staleness.py); next() is
@@ -2269,8 +2272,9 @@ class GCodeGeneratorApp:
         """Load *path* and wrap it as a new (unattached) Layer at its native
         resolution, or show an error dialog and return None on failure."""
         try:
-            raw = mpimg.imread(path)
-            gray, alpha = layers_mod.to_grayscale(raw)
+            with self._busy(f"Reading image {os.path.basename(path)}…"):
+                raw = mpimg.imread(path)
+                gray, alpha = layers_mod.to_grayscale(raw)
         except Exception as exc:
             messagebox.showerror("Error", f"Could not load image:\n{exc}")
             return None
@@ -2305,6 +2309,11 @@ class GCodeGeneratorApp:
         mesh_w_mm = max(x_max - x_min, 1e-6)
         mesh_h_mm = max(y_max - y_min, 1e-6)
         return mesh_w_mm, mesh_h_mm
+
+    def _read_stl(self, path):
+        """stl_mesh.load_stl(*path*), with the window marked busy."""
+        with self._busy(f"Reading STL {os.path.basename(path)}…"):
+            return stl_mesh.load_stl(path)
 
     @staticmethod
     def _rasterize_stl(rotated, width_px, height_px):
@@ -2347,8 +2356,9 @@ class GCodeGeneratorApp:
         width_px, height_px = self._stl_raster_px(
             mesh_w_mm, mesh_h_mm, width_mm, height_mm, scale_pct, density_layers)
         try:
-            rotated = stl_mesh.apply_rotation(triangles, dlg.rot_x, dlg.rot_y, dlg.rot_z)
-            image, alpha = self._rasterize_stl(rotated, width_px, height_px)
+            with self._busy(f"Sampling STL {os.path.basename(path)}…"):
+                rotated = stl_mesh.apply_rotation(triangles, dlg.rot_x, dlg.rot_y, dlg.rot_z)
+                image, alpha = self._rasterize_stl(rotated, width_px, height_px)
         except Exception as exc:
             messagebox.showerror("Import Error", str(exc))
             return None
@@ -2521,21 +2531,22 @@ class GCodeGeneratorApp:
             elif len(vis) > n:
                 del vis[n:]
 
-        self._recompute_composite()
-        self._erosion_cache.clear()
-        self.toolpaths = [None] * len(self.steps)
-        for s in self.steps:
-            s['_cutout_rings_cache'] = None
-        self._refresh_step_infos()
-        self.display_mode_var.set(DISPLAY_ORIGINAL)
-        self._reset_zoom()
-        if self.layers:
-            self.placeholder.place_forget()
-        else:
-            self.placeholder.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
-        self._refresh_layer_tabs()
-        self._render()
-        self._schedule_stl_placement()
+        with self._busy("Compositing sources…" if self.layers else None):
+            self._recompute_composite()
+            self._erosion_cache.clear()
+            self.toolpaths = [None] * len(self.steps)
+            for s in self.steps:
+                s['_cutout_rings_cache'] = None
+            self._refresh_step_infos()
+            self.display_mode_var.set(DISPLAY_ORIGINAL)
+            self._reset_zoom()
+            if self.layers:
+                self.placeholder.place_forget()
+            else:
+                self.placeholder.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
+            self._refresh_layer_tabs()
+            self._render()
+            self._schedule_stl_placement()
 
     def _open_source_file(self):
         """File -> Open Source...: replaces the whole project with just
@@ -2601,7 +2612,7 @@ class GCodeGeneratorApp:
             return
         if path.lower().endswith(".stl"):
             try:
-                triangles = stl_mesh.load_stl(path)
+                triangles = self._read_stl(path)
             except Exception as exc:
                 messagebox.showerror("Load Error", str(exc))
                 return
@@ -2624,8 +2635,10 @@ class GCodeGeneratorApp:
                 mesh_w_mm, mesh_h_mm, width_mm, height_mm, layer.scale_pct,
                 [l for l in self.layers if l is not layer])
             try:
-                rotated = stl_mesh.apply_rotation(triangles, dlg.rot_x, dlg.rot_y, dlg.rot_z)
-                raw, alpha = self._rasterize_stl(rotated, width_px, height_px)
+                with self._busy(f"Sampling STL {os.path.basename(path)}…"):
+                    rotated = stl_mesh.apply_rotation(triangles, dlg.rot_x, dlg.rot_y,
+                                                      dlg.rot_z)
+                    raw, alpha = self._rasterize_stl(rotated, width_px, height_px)
             except Exception as exc:
                 messagebox.showerror("Import Error", str(exc))
                 return
@@ -2653,7 +2666,9 @@ class GCodeGeneratorApp:
         layer.mesh = layer.mesh_key = None
         if mesh is not None:
             self._attach_mesh(layer, mesh)
-        self._on_layers_structure_changed()
+        with self._busy():
+            self._on_layers_structure_changed()
+            self._place_stl_sources_now()
         self._select_layer_tab(layer)
         self.status_var.set(f"Replaced source: {os.path.basename(path)}")
 
@@ -2690,7 +2705,7 @@ class GCodeGeneratorApp:
         reset flow Open Source uses -- instead of a plain insert."""
         is_base = not self.layers
         try:
-            triangles = stl_mesh.load_stl(path)
+            triangles = self._read_stl(path)
         except Exception as exc:
             messagebox.showerror("Load Error", str(exc))
             return
@@ -2703,17 +2718,20 @@ class GCodeGeneratorApp:
 
         if is_base:
             self._finish_stl_import(path, triangles, dlg, xy_bounds, z_bounds)
-            self._select_layer_tab(self.layers[0])
+            if self.layers:
+                self._select_layer_tab(self.layers[0])
             return
 
-        layer = self._build_stl_layer(path, triangles, dlg, xy_bounds, z_bounds)
-        if layer is None:
-            return
-        insert_at = max(0, min(insert_at, len(self.layers)))
-        self.layers.insert(insert_at, layer)
-        for s in self.steps:
-            s.setdefault('source_visibility', []).insert(insert_at, True)
-        self._on_layers_structure_changed()
+        with self._busy():
+            layer = self._build_stl_layer(path, triangles, dlg, xy_bounds, z_bounds)
+            if layer is None:
+                return
+            insert_at = max(0, min(insert_at, len(self.layers)))
+            self.layers.insert(insert_at, layer)
+            for s in self.steps:
+                s.setdefault('source_visibility', []).insert(insert_at, True)
+            self._on_layers_structure_changed()
+            self._place_stl_sources_now()
         self._select_layer_tab(layer)
         self.status_var.set(f"Added STL source: {os.path.basename(path)}")
 
@@ -2801,7 +2819,7 @@ class GCodeGeneratorApp:
 
     def _import_stl_as_base(self, path):
         try:
-            triangles = stl_mesh.load_stl(path)
+            triangles = self._read_stl(path)
         except Exception as exc:
             messagebox.showerror("Load Error", str(exc))
             return
@@ -2815,6 +2833,18 @@ class GCodeGeneratorApp:
         self._finish_stl_import(path, triangles, dlg, xy_bounds, z_bounds)
 
     def _finish_stl_import(self, path, triangles, dlg, xy_bounds, z_bounds):
+        with self._busy():
+            imported = self._finish_stl_import_busy(path, triangles, dlg,
+                                                    xy_bounds, z_bounds)
+        if imported:
+            h, w = self.layers[0].raw.shape
+            self.status_var.set(
+                f"Imported STL: {os.path.basename(path)}  |  {w} x {h} px  |  "
+                f"{len(triangles)} triangles")
+
+    def _finish_stl_import_busy(self, path, triangles, dlg, xy_bounds, z_bounds):
+        """_finish_stl_import's work, inside its _busy block. Returns
+        whether the STL became the project's only source."""
         # Width/Height must land at their FINAL values before
         # _build_stl_layer runs: its default Scale-% reproduces the mesh's
         # true physical size by comparing the mesh's own bounding box
@@ -2860,8 +2890,7 @@ class GCodeGeneratorApp:
         layer = self._build_stl_layer(path, triangles, dlg, xy_bounds, z_bounds,
                                       density_layers=[])
         if layer is None:
-            return
-        h, w = layer.raw.shape
+            return False
 
         self.layers = [layer]
         # Fresh single-source project: every step now has exactly one
@@ -2871,9 +2900,8 @@ class GCodeGeneratorApp:
             s['source_visibility'] = [True]
         self._on_layers_structure_changed()   # recomputes composite (n_grey_levels forced
                                                # to 65536 for STL layers), resets toolpaths/view
-        self.status_var.set(
-            f"Imported STL: {os.path.basename(path)}  |  {w} x {h} px  |  "
-            f"{len(triangles)} triangles")
+        self._place_stl_sources_now()
+        return True
 
     def _open_settings(self):
         dlg = SettingsDialog(self.root, self._settings, self._machine_defaults,
@@ -3536,14 +3564,17 @@ class GCodeGeneratorApp:
                 'mesh_h_mm': max(float(y_max - y_min), 1e-6),
                 'rot_x': rot_x, 'rot_y': rot_y, 'rot_z': rot_z}
 
-    def _layer_from_dict(self, d, prj_path):
-        """Resolve and (re)load one saved layer. Returns a Layer, or None if
-        its source file can't be found or fails to load/rasterize -- the
-        caller is responsible for surfacing that as a warning."""
+    def _layer_from_dict(self, d, prj_path, number=1, count=1):
+        """Resolve and (re)load one saved layer, the *number*-th of *count*
+        (shown on the status line). Returns a Layer, or None if its source
+        file can't be found or fails to load/rasterize -- the caller is
+        responsible for surfacing that as a warning."""
         source_kind = d.get('source_kind', 'image')
         resolved = self._resolve_rel_path(prj_path, d.get('path'), d.get('path_rel'))
         if resolved is None:
             return None
+        name = d.get('name') or os.path.basename(resolved)
+        of = f" (source {number}/{count})" if count > 1 else ""
         try:
             if source_kind == 'stl':
                 stl_params = d.get('stl_params') or {}
@@ -3552,21 +3583,24 @@ class GCodeGeneratorApp:
                 rot_x = stl_params.get('rot_x', 0)
                 rot_y = stl_params.get('rot_y', 0)
                 rot_z = stl_params.get('rot_z', 0)
+                self._set_busy_status(f"Reading STL {name}{of}…")
                 triangles = stl_mesh.load_stl(resolved)
                 rotated   = stl_mesh.apply_rotation(triangles, rot_x, rot_y, rot_z)
+                self._set_busy_status(f"Sampling STL {name}{of}…")
                 image, alpha = self._rasterize_stl(rotated, width_px, height_px)
                 layer = layers_mod.Layer(
-                    name=d.get('name') or os.path.basename(resolved), raw=image, alpha=alpha,
+                    name=name, raw=image, alpha=alpha,
                     source_kind='stl', path=resolved,
                     stl_params=self._loaded_stl_params(rotated, width_px, height_px,
                                                        rot_x, rot_y, rot_z),
                     layer_id=self._new_layer_id())
                 self._attach_mesh(layer, rotated)
             else:
+                self._set_busy_status(f"Reading image {name}{of}…")
                 raw = mpimg.imread(resolved)
                 gray, alpha = layers_mod.to_grayscale(raw)
                 layer = layers_mod.Layer(
-                    name=d.get('name') or os.path.basename(resolved), raw=gray, alpha=alpha,
+                    name=name, raw=gray, alpha=alpha,
                     source_kind='image', path=resolved, layer_id=self._new_layer_id())
         except Exception:
             return None
@@ -3833,11 +3867,18 @@ class GCodeGeneratorApp:
         if not self._confirm_discard("opening another project"):
             return
         self._project_path = path
-        self._applying_project = True
-        try:
-            self._apply_project(project, path, version)
-        finally:
-            self._applying_project = False
+        with self._busy(f"Opening project {os.path.basename(path)}…"):
+            self._applying_project = True
+            try:
+                status, warnings = self._apply_project(project, path, version)
+            finally:
+                self._applying_project = False
+            self._place_stl_sources_now()
+            self._saved_snapshot = self._snapshot_key()
+            self._update_title()
+        self.status_var.set(status)
+        for title, text in warnings:
+            messagebox.showwarning(title, text)
 
     def _project_min_px_per_mm(self, g, c):
         """The Min. px/mm a project file's 'global' (*g*) and 'canvas' (*c*)
@@ -3868,7 +3909,10 @@ class GCodeGeneratorApp:
     def _apply_project(self, project, path, version):
         """Replace the open project with the parsed project file *project*
         (read from *path*, format *version*). Runs with _applying_project
-        set, see _confirm_canvas_shape."""
+        set, see _confirm_canvas_shape, inside _load_project's _busy block.
+        Returns the status line text and the (title, text) warnings for the
+        caller to show once the project is open."""
+        warnings = []
         # Drop the current project's sources, composite and results before
         # any setting below is written: each write runs its trace at once,
         # and with no sources left those traces neither composite nor draw
@@ -3911,10 +3955,11 @@ class GCodeGeneratorApp:
             self._settings[k] = m.get(k, self._machine_defaults[k])
 
         # ── Steps ─────────────────────────────────────────────────────
+        self._set_busy_status("Setting up steps…")
         step_dicts = project.get('steps', [])
         if not step_dicts:
-            messagebox.showwarning("Load Warning", "Project contains no steps.")
-            return
+            warnings.append(("Load Warning", "Project contains no steps."))
+            return f"Project loaded: {path}", warnings
 
         # Older project files stored dress-up settings once, globally, under
         # 'machine'. Carry them over as every step's dress-up settings when
@@ -3959,8 +4004,8 @@ class GCodeGeneratorApp:
             resolved_layers = []
             failed = []
             saved_w_px, saved_h_px = c.get('width_px'), c.get('height_px')
-            for d in layer_dicts:
-                layer = self._layer_from_dict(d, path)
+            for i, d in enumerate(layer_dicts, 1):
+                layer = self._layer_from_dict(d, path, i, len(layer_dicts))
                 if layer is not None:
                     if version < 4 and saved_w_px and saved_h_px:
                         # Pre-v4 project: scale_pct was pixel-space (1
@@ -3984,19 +4029,16 @@ class GCodeGeneratorApp:
                 self._recalc_height()
             self._on_layers_structure_changed()
             if failed:
-                messagebox.showwarning(
+                warnings.append((
                     "Source Load Warning",
                     "Project loaded, but these sources could not be found "
                     "or re-rasterized:\n" + "\n".join(failed) +
                     "\n\nUse a source tab's Add Source button, or "
-                    "File → Open Source…, to reload them manually.")
+                    "File → Open Source…, to reload them manually."))
             if resolved_layers:
-                self.status_var.set(f"Project loaded: {path}  |  {len(resolved_layers)} layer(s)")
-            else:
-                self.status_var.set(f"Project loaded: {path}")
-            self._saved_snapshot = self._snapshot_key()
-            self._update_title()
-            return
+                return (f"Project loaded: {path}  |  {len(resolved_layers)} layer(s)",
+                        warnings)
+            return f"Project loaded: {path}", warnings
 
         # ── Legacy single image/STL (version 1) ──────────────────────────
         saved_image_path     = project.get('image_path')
@@ -4008,6 +4050,8 @@ class GCodeGeneratorApp:
         if saved_image_path or saved_image_path_rel:
             if resolved_image_path:
                 try:
+                    self._set_busy_status(
+                        f"Reading image {os.path.basename(resolved_image_path)}…")
                     raw = mpimg.imread(resolved_image_path)
                     gray, alpha = layers_mod.to_grayscale(raw)
                     layer = layers_mod.Layer(name=os.path.basename(resolved_image_path),
@@ -4020,21 +4064,18 @@ class GCodeGeneratorApp:
                         self._image_aspect = w / h
                         self._recalc_height()
                     self._on_layers_structure_changed()
-                    self.status_var.set(
-                        f"Project loaded: {path}  |  Image: {resolved_image_path}")
-                    self._saved_snapshot = self._snapshot_key()
-                    self._update_title()
-                    return
+                    return (f"Project loaded: {path}  |  Image: {resolved_image_path}",
+                            warnings)
                 except Exception as exc:
-                    messagebox.showwarning(
+                    warnings.append((
                         "Image Load Warning",
-                        f"Project loaded but the image could not be opened:\n{exc}")
+                        f"Project loaded but the image could not be opened:\n{exc}"))
             else:
-                messagebox.showwarning(
+                warnings.append((
                     "Image Not Found",
                     "Project loaded, but the saved image was not found:\n"
                     f"{saved_image_path or saved_image_path_rel}\n\n"
-                    "Use File → Open Source… to load an image manually.")
+                    "Use File → Open Source… to load an image manually."))
 
         elif saved_stl_source:
             stl_path     = saved_stl_source.get('path')
@@ -4048,8 +4089,11 @@ class GCodeGeneratorApp:
                                            saved_stl_source.get('rot_z', 0))
                     width_px  = saved_stl_source['width_px']
                     height_px = saved_stl_source['height_px']
+                    stl_name  = os.path.basename(resolved_stl_path)
+                    self._set_busy_status(f"Reading STL {stl_name}…")
                     triangles = stl_mesh.load_stl(resolved_stl_path)
                     rotated   = stl_mesh.apply_rotation(triangles, rot_x, rot_y, rot_z)
+                    self._set_busy_status(f"Sampling STL {stl_name}…")
                     image, alpha = self._rasterize_stl(rotated, width_px, height_px)
                     layer = layers_mod.Layer(
                         name=os.path.basename(resolved_stl_path), raw=image, alpha=alpha,
@@ -4063,25 +4107,20 @@ class GCodeGeneratorApp:
                         self._image_aspect = layers_mod.native_aspect(layer)
                         self._recalc_height()
                     self._on_layers_structure_changed()
-                    self.status_var.set(
-                        f"Project loaded: {path}  |  STL: {resolved_stl_path}")
-                    self._saved_snapshot = self._snapshot_key()
-                    self._update_title()
-                    return
+                    return (f"Project loaded: {path}  |  STL: {resolved_stl_path}",
+                            warnings)
                 except Exception as exc:
-                    messagebox.showwarning(
+                    warnings.append((
                         "STL Load Warning",
-                        f"Project loaded but the STL file could not be re-rasterized:\n{exc}")
+                        f"Project loaded but the STL file could not be re-rasterized:\n{exc}"))
             else:
-                messagebox.showwarning(
+                warnings.append((
                     "STL Not Found",
                     "Project loaded, but the saved STL file was not found:\n"
                     f"{stl_path or stl_path_rel}\n\n"
-                    "Use File → Open Source… to load it manually.")
+                    "Use File → Open Source… to load it manually."))
 
-        self.status_var.set(f"Project loaded: {path}")
-        self._saved_snapshot = self._snapshot_key()
-        self._update_title()
+        return f"Project loaded: {path}", warnings
 
     # ------------------------------------------------------------------ #
     #  Compute / save tool paths
@@ -5271,8 +5310,65 @@ class GCodeGeneratorApp:
             self._stl_placement_pending = self.root.after_idle(self._run_stl_placement)
 
     def _run_stl_placement(self):
+        """The scheduled placement. Inside a _busy block (whose status
+        refreshes run idle callbacks) the operation is still under way, so
+        the placement waits for the block to end (see _busy)."""
         self._stl_placement_pending = None
+        if self._busy_depth:
+            self._stl_placement_deferred = True
+            return
         self._place_stl_sources()
+
+    def _place_stl_sources_now(self):
+        """Run a scheduled or deferred STL placement at once, for an
+        operation that has finished changing the canvas and the source stack
+        and places its sources inside its own _busy block."""
+        if self._stl_placement_pending is not None:
+            self.root.after_cancel(self._stl_placement_pending)
+            self._stl_placement_pending = None
+        self._stl_placement_deferred = False
+        self._place_stl_sources()
+
+    @contextlib.contextmanager
+    def _busy(self, message=None):
+        """Mark the main window busy while the block runs on the main
+        thread: a watch cursor over the whole window (Tk's busy window,
+        which also swallows clicks made meanwhile) and, when given,
+        *message* on the status line; both are drawn before the block
+        starts. Blocks nest; an inner block's message stays until the
+        operation shows its next one. On leaving the outermost block, the
+        status line gets back the text it had on entry, the window is
+        released and a placement deferred meanwhile (_run_stl_placement) is
+        scheduled."""
+        status = self.status_var.get()
+        outermost = self._busy_depth == 0
+        self._busy_depth += 1
+        try:
+            if outermost:
+                try:
+                    self.root.tk.call('tk', 'busy', 'hold', self.root._w)
+                except tk.TclError:
+                    self.root.config(cursor="watch")
+            if message is not None:
+                self.status_var.set(message)
+            self.root.update_idletasks()
+            yield
+        finally:
+            self._busy_depth -= 1
+            if outermost:
+                self.status_var.set(status)
+                try:
+                    self.root.tk.call('tk', 'busy', 'forget', self.root._w)
+                except tk.TclError:
+                    self.root.config(cursor="")
+                if self._stl_placement_deferred:
+                    self._stl_placement_deferred = False
+                    self._schedule_stl_placement()
+
+    def _set_busy_status(self, message):
+        """Show *message* on the status line during a _busy block."""
+        self.status_var.set(message)
+        self.root.update_idletasks()
 
     def _place_stl_sources(self):
         """Rasterize every STL source whose placement isn't 1:1 directly on
@@ -5300,12 +5396,11 @@ class GCodeGeneratorApp:
                 and layers_mod.placed_raster(layer, (H, W), ppm_x, ppm_y, origin) is None]
         if not todo:
             return
-        status = self.status_var.get()
-        self.root.config(cursor="watch")
-        try:
-            for layer in todo:
-                self.status_var.set(f"Rasterizing {layer.name} at its placement…")
-                self.root.update_idletasks()
+        with self._busy():
+            for i, layer in enumerate(todo, 1):
+                count = f" ({i}/{len(todo)})" if len(todo) > 1 else ""
+                self._set_busy_status(
+                    f"Sampling STL {layer.name} at its placement{count}…")
                 try:
                     layers_mod.place_stl_layer(layer, self._rotated_mesh(layer), (H, W),
                                                ppm_x, ppm_y, origin)
@@ -5313,12 +5408,10 @@ class GCodeGeneratorApp:
                     messagebox.showerror("Rasterize Error",
                                          f"Could not rasterize {layer.name} at its "
                                          f"placement:\n{exc}")
-        finally:
-            self.root.config(cursor="")
-            self.status_var.set(status)
-        self._recompute_composite()
-        self._erosion_cache.clear()
-        self._render()
+            self._set_busy_status("Compositing sources…")
+            self._recompute_composite()
+            self._erosion_cache.clear()
+            self._render()
 
     @classmethod
     def _ensure_dexels(cls, stl_layers, params, progress_fn):
@@ -5402,15 +5495,13 @@ class GCodeGeneratorApp:
         cached = self._overhang_cache.get(key)
         if cached is not None:
             return cached
-        self.root.config(cursor="watch")
-        self.root.update_idletasks()
         try:
-            self._ensure_dexels(stl_layers, params, lambda pct, msg: None)
-            gaps, _ = self._composite_gaps_padded(params, depth_map)
+            with self._busy("Finding overhangs…"):
+                self._ensure_dexels(stl_layers, params,
+                                    lambda pct, msg: self._set_busy_status(msg))
+                gaps, _ = self._composite_gaps_padded(params, depth_map)
         except (OSError, ValueError):
             return None
-        finally:
-            self.root.config(cursor="")
         if gaps.shape != depth_map.shape:
             return None
         tol = 0.5 / max(self.n_grey_levels - 1, 1)
