@@ -3032,16 +3032,26 @@ class GCodeGeneratorApp:
                 text = f"Step {i + 1}: not computed"
             else:
                 text = f"Step {i + 1}: {step.get('_info_stats', 'computed')}"
-                if not cur.own_current:
-                    text += "\n⚠ Outdated: inputs changed"
-                elif not cur.cuts_current and not cur.prior_current:
-                    text += "\n⚠ Outdated: earlier step outdated"
-                elif not cur.cuts_current:
-                    text += f"\n⚠ Outdated: Step {i} changed"
+                reason = self._outdated_reason(i, cur)
+                if reason is not None:
+                    text += f"\n⚠ Outdated: {reason}"
                 elif not cur.result_current:
                     text += "\nⓘ Preview outdated: earlier step changed"
             if var.get() != text:
                 var.set(text)
+
+    @staticmethod
+    def _outdated_reason(idx, cur):
+        """Why the computed step at *idx* with staleness.StepCurrency *cur*
+        has outdated cuts, in a few words; None while its cuts are
+        current."""
+        if not cur.own_current:
+            return "inputs changed"
+        if cur.cuts_current:
+            return None
+        if not cur.prior_current:
+            return "earlier step outdated"
+        return f"Step {idx} changed"
 
     def _info_wraplength(self):
         """Wrap length of the step info lines: the info frame's width, or
@@ -5009,13 +5019,14 @@ class GCodeGeneratorApp:
             label = f"Step {i + 1} — {profile} ∅{diam_mm:.4g} mm"
             if tool_id:
                 label += f" ({tool_name})"
-            outdated = tp is not None and not cur.cuts_current
-            if outdated:
+            reason = self._outdated_reason(i, cur) if tp is not None else None
+            if reason is not None:
                 label += " — outdated"
             info.append({
                 'label':       label,
                 'computed':    tp is not None,
-                'outdated':    outdated,
+                'outdated':    reason is not None,
+                'outdated_reason': reason,
                 'profile':     profile,
                 'diameter_mm': diam_mm,
                 'profile_key': tool_profile.curve_key(self._step_profile_curve(step))
@@ -5051,14 +5062,21 @@ class GCodeGeneratorApp:
                     == (b['profile'], b['diameter_mm'], b['profile_key']))
 
         selected = [steps_info[i] for i in indices]
-        outdated = [str(i + 1) for i in indices if steps_info[i]['outdated']]
-        if outdated and not messagebox.askokcancel(
-                "Outdated toolpaths",
-                f"Step{'s' if len(outdated) > 1 else ''} {', '.join(outdated)} "
-                f"{'have' if len(outdated) > 1 else 'has'} changed since "
-                "computed; the exported G-code will not reflect the changes. "
-                "Export anyway?"):
-            return
+        outdated = [i for i in indices if steps_info[i]['outdated']]
+        if outdated:
+            lines = "\n".join(f"Step {i + 1}: {steps_info[i]['outdated_reason']}"
+                              for i in outdated)
+            hint = ("\n\nA step computed from an outdated earlier step stays "
+                    "outdated until the earlier steps are recomputed "
+                    "(Compute All Steps does that)."
+                    if any(steps_info[i]['outdated_reason'] == "earlier step outdated"
+                           for i in outdated) else "")
+            if not messagebox.askokcancel(
+                    "Outdated toolpaths",
+                    f"Outdated toolpaths:\n{lines}\n\nThe exported G-code "
+                    f"will not reflect the current settings.{hint}\n\n"
+                    "Export anyway?"):
+                return
         if any(not _same_tool(a, b)
                for i, a in enumerate(selected) for b in selected[i + 1:]):
             proceed = messagebox.askokcancel(

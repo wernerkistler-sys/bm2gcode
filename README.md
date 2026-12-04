@@ -499,7 +499,7 @@ Tool path dress-ups (ramp-in, back-off, arc-rounding) are configured per step in
   - *earlier step outdated*: its cuts read the previous step, whose result is outdated (marked ⚠ Outdated or ⓘ Preview outdated), so recomputing this step alone keeps it outdated. Recompute from the first outdated step (Compute All Steps does that).
 - **ⓘ Preview outdated**: its toolpath is current, but an earlier step changed, so its result map (the preview, and the next step's input) is not.
 
-Changing a value back makes the step current again. Ramp-in, back-off and arc-rounded corners only affect G-code emission and never make a step outdated; Cutout tabs change the cut and do. **Export Toolpath…** marks outdated steps in its list and asks before exporting them.
+Changing a value back makes the step current again. Ramp-in, back-off and arc-rounded corners only affect G-code emission and never make a step outdated; Cutout tabs change the cut and do. **Export Toolpath…** marks outdated steps in its list and, before exporting them, asks with each one's reason.
 
 ---
 
