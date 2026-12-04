@@ -366,6 +366,32 @@ def _configure_styles(root):
                     foreground=c['accent'])
     style.configure('Toggle.TLabel', font='AppBoldFont',
                     foreground=c['accent'])
+    if sv_ttk is None:
+        _configure_clam_accent(style)
+
+
+# clam's Accent.TButton (sv-ttk has its own): a solid accent-blue button
+# with white text. clam draws a button's bevel from lightcolor/darkcolor,
+# set here to the fill colour so the button is flat.
+_CLAM_ACCENT = {
+    'normal':   '#005fb8',
+    'active':   '#1a6fc4',
+    'pressed':  '#004c94',
+    'disabled': '#b5cbe2',
+}
+
+
+def _configure_clam_accent(style):
+    a = _CLAM_ACCENT
+    style.configure('Accent.TButton', background=a['normal'],
+                    foreground='#ffffff', bordercolor=a['pressed'],
+                    lightcolor=a['normal'], darkcolor=a['normal'],
+                    focuscolor='#ffffff')
+    states = [('disabled', a['disabled']), ('pressed', a['pressed']),
+              ('active', a['active'])]
+    style.map('Accent.TButton',
+              background=states, lightcolor=states, darkcolor=states,
+              foreground=[('disabled', '#f0f0f0')])
 
 
 # ── Preference file ─────────────────────────────────────────────────────
