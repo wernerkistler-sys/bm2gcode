@@ -3721,6 +3721,12 @@ class GCodeGeneratorApp:
         return json.dumps(self._project_snapshot(), sort_keys=True)
 
     def _is_dirty(self):
+        """Whether the project has unsaved changes. An untitled project
+        without sources holds nothing worth keeping, so it never counts as
+        changed; a project with its own file does, since its file would
+        otherwise keep the state it had before the sources were removed."""
+        if not self.layers and self._project_path is None:
+            return False
         return self._snapshot_key() != self._saved_snapshot
 
     _APP_TITLE = "CNC Relief Carving"
