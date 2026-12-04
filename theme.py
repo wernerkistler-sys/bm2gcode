@@ -3,7 +3,8 @@
 ``apply(root, mode)`` sets the theme, the UI font family and the colours of
 the app's own label styles (``Muted.TLabel``, ``Warning.TLabel``,
 ``Error.TLabel``, ``Heading.TLabel``, ``SelectedStepInfo.TLabel``,
-``Result.TLabel``). Widgets that are not ttk (tk.Text, tk.Listbox,
+``Result.TLabel``, ``Disclosure.TLabel``, ``Group.TLabelframe``) and redraws the ``chevron``
+images in the mode's colours. Widgets that are not ttk (tk.Text, tk.Listbox,
 tk.Canvas, tk.PanedWindow, menus) take their colours from the palette
 sv-ttk sets with ``tk_setPalette``, so they must not set their own
 background. Without sv-ttk installed the
@@ -14,11 +15,16 @@ to the tool library.
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
+import struct
+import zlib
 import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
+
+import numpy as np
 
 try:
     import sv_ttk
@@ -77,6 +83,8 @@ _mode = None
 # app's named fonts are kept here.
 _fonts = {}
 _family_cache = []
+# (direction, hover) -> PhotoImage, redrawn in place on a theme change.
+_chevrons = {}
 
 # sv-ttk's configure_colors (run on <<ThemeChanged>>) calls tk_setPalette,
 # which also sets the -foreground and -background of every ttk widget whose
@@ -245,6 +253,84 @@ def on_change(callback, widget=None):
     _listeners.append((callback, widget))
 
 
+def chevron(direction, hover=False):
+    """A chevron image pointing 'right' or 'down', antialiased in the
+    palette's muted colour (accent with *hover*), sized to the bold font.
+    The same image is redrawn in place after every theme change, so the
+    widgets showing it follow the theme."""
+    key = (direction, hover)
+    if key not in _chevrons:
+        _chevrons[key] = tk.PhotoImage(data=_chevron_png(*key), format='png')
+    return _chevrons[key]
+
+
+def disclosure_image(widget, collapsed):
+    """Give a Disclosure.TLabel *widget* the chevron of its state, with the
+    accent-coloured one while the pointer is over it."""
+    d = 'right' if collapsed else 'down'
+    widget.configure(image=(chevron(d), 'active', chevron(d, hover=True)),
+                     compound=tk.LEFT)
+
+
+def bind_hover(widget, *targets):
+    """Put *widget* in the ttk 'active' state while the pointer is over it
+    or any of *targets*."""
+    def enter(_e):
+        widget.state(['active'])
+
+    def leave(_e):
+        widget.state(['!active'])
+    for w in (widget, *targets):
+        w.bind('<Enter>', enter, add='+')
+        w.bind('<Leave>', leave, add='+')
+
+
+def _chevron_png(direction, hover):
+    c = colors()
+    colour = c['accent' if hover else 'muted']
+    rgb = [int(colour[i:i + 2], 16) for i in (1, 3, 5)]
+    try:
+        line = tkfont.nametofont(font('bold')).metrics('linespace')
+    except (tk.TclError, RuntimeError):
+        line = 17
+    n = max(9, round(line * 0.7))
+    # Supersampled distance to the chevron's two strokes, in unit box
+    # coordinates (y down), averaged into the coverage of each pixel.
+    ss = 4
+    t = (np.arange(n * ss) + 0.5) / (n * ss)
+    y, x = np.meshgrid(t, t, indexing='ij')
+    if direction == 'right':
+        x, y = y, x
+    pts = ((0.22, 0.36), (0.5, 0.64), (0.78, 0.36))
+    dist = np.full(x.shape, np.inf)
+    for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+        dx, dy = bx - ax, by - ay
+        u = np.clip(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy),
+                    0.0, 1.0)
+        dist = np.minimum(dist, np.hypot(x - ax - u * dx, y - ay - u * dy))
+    half = 0.8 / n   # stroke of 1.6 px
+    cover = np.clip((half - dist) * n * ss + 0.5, 0.0, 1.0)
+    alpha = cover.reshape(n, ss, n, ss).mean(axis=(1, 3))
+    rgba = np.zeros((n, n, 4), np.uint8)
+    rgba[..., :3] = rgb
+    rgba[..., 3] = np.round(alpha * 255).astype(np.uint8)
+    return base64.b64encode(_png(rgba)).decode('ascii')
+
+
+def _png(rgba):
+    h, w = rgba.shape[:2]
+    raw = b''.join(b'\x00' + rgba[r].tobytes() for r in range(h))
+
+    def chunk(tag, data):
+        body = tag + data
+        return (struct.pack('>I', len(data)) + body
+                + struct.pack('>I', zlib.crc32(body) & 0xffffffff))
+    return (b'\x89PNG\r\n\x1a\n'
+            + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(raw))
+            + chunk(b'IEND', b''))
+
+
 def style_field(widget):
     """Give a tk.Text or tk.Listbox the look of a ttk entry field (the
     theme's field colours and a one-pixel border that highlights on focus),
@@ -293,6 +379,8 @@ def apply(root, new_mode):
     _configure_fonts(root)
     _configure_styles(root)
     _configure_file_dialogs(root)
+    for key, image in _chevrons.items():
+        image.configure(data=_chevron_png(*key))
     for entry in list(_listeners):
         callback, widget = entry
         if widget is not None and not _exists(widget):
@@ -365,8 +453,15 @@ def _configure_styles(root):
                     foreground=c['muted'])
     style.configure('SelectedStepInfo.TLabel', font='AppBoldFont',
                     foreground=c['accent'])
-    style.configure('Toggle.TLabel', font='AppBoldFont',
-                    foreground=c['accent'])
+    # An untitled group box: no margins around its (one-pixel) label
+    # widget, so no empty title row sits above its content.
+    style.configure('Group.TLabelframe', labelmargins=0)
+    style.configure('Disclosure.TLabel', font='AppBoldFont',
+                    foreground=c['fg'])
+    # Only the colours change on hover: clam would also lighten the
+    # background of an active label.
+    style.map('Disclosure.TLabel', foreground=[('active', c['accent'])],
+              background=[('active', style.lookup('TLabel', 'background'))])
     style.configure('Result.TLabel', font='AppBoldFont',
                     foreground=c['accent'])
     if sv_ttk is None:

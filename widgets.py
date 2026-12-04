@@ -439,7 +439,7 @@ class LabeledRangeEntry(ttk.Frame):
 class SectionFrame(ttk.LabelFrame):
     """Labelled group frame with consistent internal padding.
 
-    Pass ``collapsible=True`` to get a clickable disclosure-triangle title
+    Pass ``collapsible=True`` to get a clickable title with a disclosure chevron
     instead of a plain label; callers must then pack their content into
     ``self.body`` rather than ``self`` directly. Default (``collapsible=False``)
     behaves exactly as before -- ``self.body`` is just an alias for ``self``.
@@ -460,8 +460,10 @@ class SectionFrame(ttk.LabelFrame):
         # disclosure caption sits properly embedded in the border notch,
         # like every other SectionFrame's title, instead of floating as a
         # separate line of ordinary content inside the frame.
-        self._toggle_lbl = ttk.Label(parent, text=self._caption(),
-                                     cursor="hand2", style="Toggle.TLabel")
+        self._toggle_lbl = ttk.Label(parent, text=" " + title,
+                                     cursor="hand2", style="Disclosure.TLabel")
+        theme.disclosure_image(self._toggle_lbl, start_collapsed)
+        theme.bind_hover(self._toggle_lbl)
         super().__init__(parent, labelwidget=self._toggle_lbl, padding=(8, 6), **kw)
         self._toggle_lbl.bind("<Button-1>", lambda e: self._toggle())
 
@@ -470,13 +472,6 @@ class SectionFrame(ttk.LabelFrame):
             self._collapse()
         else:
             self.body.pack(fill=tk.X)
-
-    def _caption(self):
-        # Plain ASCII, not a Unicode triangle glyph (">"/"v") -- some
-        # environments' default Tk font substitutes render geometric-shape
-        # code points as invisible/blank, which silently hides the
-        # disclosure indicator entirely rather than just looking different.
-        return f"{'>' if self._collapsed else 'v'} {self._title}"
 
     def _collapse(self):
         # A plain pack_forget() here is not enough: once a pack master's
@@ -498,7 +493,7 @@ class SectionFrame(ttk.LabelFrame):
 
     def _toggle(self):
         self._collapsed = not self._collapsed
-        self._toggle_lbl.config(text=self._caption())
+        theme.disclosure_image(self._toggle_lbl, self._collapsed)
         if self._collapsed:
             self._collapse()
         else:

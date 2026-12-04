@@ -486,15 +486,23 @@ class GCodeGeneratorApp:
         self._build_layers_notebook(p)
 
         # ── 1. Tool path steps (dynamic notebook) ──────────────────────
-        self._steps_nb = ttk.Notebook(p)
-        self._steps_nb.pack(fill=tk.X, pady=(0, 4))
+        section, body = self._collapsible_section(p, 'steps', "Toolpath Steps")
+        section.pack(fill=tk.X, pady=(0, 4))
+        self._steps_nb = ttk.Notebook(body)
+        self._steps_nb.pack(fill=tk.X)
         self._steps_nb.bind("<<NotebookTabChanged>>", self._on_step_tab_changed)
         self._fit_steps_nb_pending = False
 
-        # ── 2. G-code Info ────────────────────────────────────────────
+        # ── 2. Results: one info line per step ────────────────────────
         # Must be created before _add_step() so that info labels can attach.
-        ttk.Separator(p, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=8)
-        self._info_frame = ttk.Frame(p)
+        # The lines sit in a bordered group, like a step tab's groups.
+        section, body = self._collapsible_section(p, 'results', "Results")
+        section.pack(fill=tk.X, pady=(4, 0))
+        group = ttk.LabelFrame(body, style="Group.TLabelframe",
+                               padding=(8, 6, 8, 2))
+        group.configure(labelwidget=ttk.Frame(group, width=1, height=1))
+        group.pack(fill=tk.X)
+        self._info_frame = ttk.Frame(group)
         self._info_frame.pack(fill=tk.X)
         # Info lines wrap at the frame's width, so a warning takes one line
         # wherever the sidebar is wide enough.
@@ -505,6 +513,46 @@ class GCodeGeneratorApp:
 
         self._add_step()   # start with one step
 
+    def _collapsible_section(self, p, key, title):
+        """A frame whose header row -- a chevron, the title and a rule out
+        to the edge -- hides and shows the rest of its content when
+        clicked, like a tree node; the sidebar's two notebooks sit in these
+        so either can be folded away for room. Returns (frame, body)."""
+        frame = ttk.Frame(p)
+        header = ttk.Frame(frame, cursor="hand2")
+        header.pack(fill=tk.X, pady=(0, 4))
+        lbl = ttk.Label(header, text=" " + title, cursor="hand2",
+                        style="Disclosure.TLabel")
+        lbl.pack(side=tk.LEFT)
+        rule = ttk.Separator(header, orient=tk.HORIZONTAL)
+        rule.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 0))
+        for w in (header, lbl, rule):
+            w.bind("<Button-1>", lambda e: self._toggle_section(key))
+        theme.bind_hover(lbl, header, rule)
+        body = ttk.Frame(frame)
+        if not hasattr(self, '_sections'):
+            self._sections = {}
+        self._sections[key] = {'label': lbl, 'body': body}
+        self._set_section_collapsed(key, False)
+        return frame, body
+
+    def _set_section_collapsed(self, key, collapsed):
+        sec = self._sections[key]
+        sec['collapsed'] = collapsed
+        theme.disclosure_image(sec['label'], collapsed)
+        if collapsed:
+            sec['body'].pack_forget()
+        else:
+            sec['body'].pack(fill=tk.X)
+
+    def _toggle_section(self, key):
+        self._set_section_collapsed(key, not self._sections[key]['collapsed'])
+
+    def _expand_section(self, key):
+        sec = getattr(self, '_sections', {}).get(key)
+        if sec is not None and sec['collapsed']:
+            self._set_section_collapsed(key, False)
+
     # ------------------------------------------------------------------ #
     #  Canvas + Sources notebook
     # ------------------------------------------------------------------ #
@@ -514,8 +562,10 @@ class GCodeGeneratorApp:
         closed or reordered), tabs 1..N are one per imported source
         (self.layers), index-aligned, in stack order (bottom-of-stack first,
         same order as self.layers -- no reversal, no separate list widget)."""
-        self._layers_nb = ttk.Notebook(p)
-        self._layers_nb.pack(fill=tk.X, pady=(0, 8))
+        section, body = self._collapsible_section(p, 'layers', "Canvas & Sources")
+        section.pack(fill=tk.X, pady=(0, 8))
+        self._layers_nb = ttk.Notebook(body)
+        self._layers_nb.pack(fill=tk.X)
         self._layer_tabs = []   # list of dicts, index-aligned with self.layers
         self._build_canvas_tab()
         # ttk.Notebook sizes itself to the tallest pane it has ever held, not
@@ -1015,6 +1065,7 @@ class GCodeGeneratorApp:
     def _select_layer_tab(self, layer):
         for entry in self._layer_tabs:
             if entry['layer'] is layer:
+                self._expand_section('layers')
                 self._layers_nb.select(entry['tab'])
                 return
 
@@ -1188,7 +1239,7 @@ class GCodeGeneratorApp:
             command=lambda s=step: self._confirm_remove_step(s))
         step['remove_btn'].grid(row=1, column=1, sticky="ew", padx=(2, 0), pady=(2, 0))
 
-        # Info label (shown in the G-code Info area below the notebook)
+        # Info label (shown in the Results section below the notebook)
         step['info_var'] = tk.StringVar(value=f"Step {insert_at + 1}: not computed")
         lbl = ttk.Label(self._info_frame, textvariable=step['info_var'],
                         wraplength=self._info_wraplength(), justify=tk.LEFT)
@@ -1202,6 +1253,7 @@ class GCodeGeneratorApp:
 
         self._update_remove_buttons()
         self.display_mode_var.set(DISPLAY_ORIGINAL)
+        self._expand_section('steps')
         self._steps_nb.select(tab)
 
     def _copy_step_settings(self, src, dst):
