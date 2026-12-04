@@ -315,6 +315,11 @@ class LabeledEntry(ttk.Frame):
     def _commit_idle(self, *_):
         self.after_idle(self._commit)
 
+    def commit(self):
+        """Commit the typed text now, as Enter would: for callers that
+        reload or close a form while a field may still hold an edit."""
+        self._commit()
+
     def _on_mousewheel(self, event):
         if "disabled" in self.entry.state():
             return None
@@ -1726,24 +1731,29 @@ class ToolLibraryDialog(tk.Toplevel):
         self._cut_plunge.grid(row=2, column=0, columnspan=2, sticky=tk.EW, pady=2)
         self._cut_rpm.grid(row=1, column=2, sticky=tk.EW, padx=(12, 0), pady=2)
         self._cut_sd.grid(row=2, column=2, sticky=tk.EW, padx=(12, 0), pady=2)
+        self._cut_mid = None     # material id whose cutting data the form edits
         self._cut_stats = ttk.Label(cform, style="Muted.TLabel")
         self._cut_stats.grid(row=1, column=3, sticky=tk.W, padx=(8, 0))
         for le in (self._cut_feed, self._cut_rpm, self._diam, self._flutes):
             le.committed_var.trace_add("write", self._update_cut_stats)
         self._update_cut_stats()
+        self._cut_entries = (self._cut_feed, self._cut_plunge, self._cut_rpm, self._cut_sd)
+        for le in self._cut_entries:
+            le.committed_var.trace_add("write", self._on_cutting_data_changed)
         cbtns = ttk.Frame(cform)
         cbtns.grid(row=0, column=2, columnspan=2, sticky=tk.E)
-        ttk.Button(cbtns, text="Set", command=self._set_cutting).pack(side=tk.LEFT)
-        ttk.Button(cbtns, text="Remove", command=self._remove_cutting).pack(side=tk.LEFT, padx=(4, 0))
-        ttk.Button(cbtns, text="Recommend…",
-                   command=self._recommend_cutting).pack(side=tk.LEFT, padx=(4, 0))
+        self._cut_remove_btn = ttk.Button(cbtns, text="Remove", command=self._remove_cutting)
+        self._cut_remove_btn.pack(side=tk.LEFT)
+        self._cut_recommend_btn = ttk.Button(cbtns, text="Recommend…",
+                                             command=self._recommend_cutting)
+        self._cut_recommend_btn.pack(side=tk.LEFT, padx=(4, 0))
         cform.columnconfigure(3, weight=1)
 
     def _update_cut_stats(self, *_):
         """Show cutting speed vc = π·D·n / 1000 (m/min) and chip load
         fz = feed / (n · flutes) (mm/tooth) for the feed and spindle speed in
         the cutting-data form and the diameter and flutes in the geometry
-        form."""
+        form; dashes while the form edits no material's data."""
         try:
             feed   = float(self._cut_feed.get())
             rpm    = float(self._cut_rpm.get())
@@ -1751,7 +1761,7 @@ class ToolLibraryDialog(tk.Toplevel):
             flutes = max(1, int(float(self._flutes.get())))
         except ValueError:
             rpm = 0.0
-        if rpm <= 0:
+        if rpm <= 0 or self._cut_mid is None:
             self._cut_stats.config(text="vc –  ·  fz –")
             return
         vc = math.pi * diam * rpm / 1000.0
@@ -1785,6 +1795,7 @@ class ToolLibraryDialog(tk.Toplevel):
         self._show_tool(self.library.find_tool(sel[0]) if sel else None)
 
     def _show_tool(self, tool):
+        self._commit_cutting_form()
         self._tool = tool
         self._loading = True
         try:
@@ -2051,33 +2062,66 @@ class ToolLibraryDialog(tk.Toplevel):
         return m.name if m is not None else f"(unknown: {material_id})"
 
     def _refresh_cutting_tree(self, select_material_id=None):
+        """Rebuild the shown tool's cutting-data rows and select the row of
+        *select_material_id*, else of the material the form edited, else
+        the first row; without rows the form is cleared and disabled."""
         tree = self._cut_tree
         tree.delete(*tree.get_children())
         self._cut_mat_cb.config(values=[m.name for m in self.library.materials])
-        if self._tool is None:
-            return
-        for mid, cd in self._tool.cutting.items():
-            tree.insert("", tk.END, iid=mid, values=(
-                self._material_name(mid), format_value(cd.feed_rate),
+        mid = None
+        if self._tool is not None:
+            for m_id, cd in self._tool.cutting.items():
+                tree.insert("", tk.END, iid=m_id, values=self._cutting_row(m_id, cd))
+            for candidate in (select_material_id, self._cut_mid):
+                if candidate is not None and tree.exists(candidate):
+                    mid = candidate
+                    break
+            else:
+                children = tree.get_children()
+                mid = children[0] if children else None
+        if mid is not None:
+            tree.selection_set(mid)
+            tree.see(mid)
+        # <<TreeviewSelect>> is only delivered on the next event-loop pass;
+        # show the row now so edits made before then land on the right one.
+        self._show_cutting(mid)
+
+    def _cutting_row(self, mid, cd):
+        return (self._material_name(mid), format_value(cd.feed_rate),
                 format_value(cd.plunge_rate), format_value(cd.spindle_rpm),
-                format_value(cd.stepdown_mm)))
-        if select_material_id is not None and tree.exists(select_material_id):
-            tree.selection_set(select_material_id)
+                format_value(cd.stepdown_mm))
 
     def _on_cutting_selected(self, _event=None):
         sel = self._cut_tree.selection()
-        if not sel or self._tool is None:
-            return
-        cd = self._tool.cutting.get(sel[0])
+        mid = sel[0] if sel else None
+        if mid != self._cut_mid:
+            self._commit_cutting_form()
+            self._show_cutting(mid)
+
+    def _show_cutting(self, mid):
+        """Point the cutting-data form at the shown tool's data for material
+        *mid* (None clears the material choice and disables the form).
+        An edit still being typed is discarded: callers commit it first
+        while it can still reach the data it was made for."""
+        cd = None if self._tool is None or mid is None else self._tool.cutting.get(mid)
         if cd is None:
-            return
-        m = self.library.find_material(sel[0])
+            mid = None
+        self._cut_mid = mid
+        m = self.library.find_material(mid) if mid is not None else None
         self._loading = True
         try:
             self._cut_mat_var.set(m.name if m is not None else "")
+            if cd is not None:
+                self._fill_cutting_form(cd)
         finally:
             self._loading = False
-        self._fill_cutting_form(cd)
+        state = "disabled" if cd is None else "normal"
+        for le in self._cut_entries:
+            le.set_state(state)
+        self._cut_remove_btn.config(state=state)
+        self._cut_recommend_btn.config(state=state)
+        self._cut_mat_cb.config(state="disabled" if self._tool is None else "readonly")
+        self._update_cut_stats()
 
     def _fill_cutting_form(self, cd):
         self._cut_feed.set(format_value(cd.feed_rate))
@@ -2085,13 +2129,40 @@ class ToolLibraryDialog(tk.Toplevel):
         self._cut_rpm.set(format_value(cd.spindle_rpm))
         self._cut_sd.set(format_value(cd.stepdown_mm))
 
+    def _commit_cutting_form(self):
+        """Store an edit still being typed into the cutting-data form."""
+        if self._cut_mid is None:
+            return
+        for le in self._cut_entries:
+            le.commit()
+
+    def _cutting_from_form(self):
+        return CuttingData(feed_rate=float(self._cut_feed.get()),
+                           stepdown_mm=float(self._cut_sd.get()),
+                           plunge_rate=float(self._cut_plunge.get()),
+                           spindle_rpm=float(self._cut_rpm.get()))
+
+    def _on_cutting_data_changed(self, *_):
+        """Store a committed field in the data the form edits."""
+        if self._loading or self._tool is None or self._cut_mid is None:
+            return
+        cd = self._cutting_from_form()
+        self._tool.cutting[self._cut_mid] = cd
+        if self._cut_tree.exists(self._cut_mid):
+            self._cut_tree.item(self._cut_mid, values=self._cutting_row(self._cut_mid, cd))
+
     def _on_cutting_material_chosen(self, *_):
-        """Choosing a material with existing data loads it into the form."""
+        """Choosing a material shows the tool's data for it; a material
+        without data gets a row holding the values the form shows."""
         if self._loading or self._tool is None:
             return
         mid = self._chosen_material_id()
-        if mid is not None and mid in self._tool.cutting:
-            self._cut_tree.selection_set(mid)
+        if mid is None:
+            return
+        self._commit_cutting_form()
+        if mid not in self._tool.cutting:
+            self._tool.cutting[mid] = self._cutting_from_form()
+        self._refresh_cutting_tree(mid)
 
     def _chosen_material_id(self):
         name = self._cut_mat_var.get()
@@ -2100,39 +2171,20 @@ class ToolLibraryDialog(tk.Toplevel):
                 return m.id
         return None
 
-    def _set_cutting(self):
-        if self._tool is None:
-            return
-        mid = self._chosen_material_id()
-        if mid is None:
-            messagebox.showwarning("No material", "Choose a material first.", parent=self)
-            return
-        try:
-            cd = CuttingData(feed_rate=float(self._cut_feed.get()),
-                             stepdown_mm=float(self._cut_sd.get()),
-                             plunge_rate=float(self._cut_plunge.get()),
-                             spindle_rpm=float(self._cut_rpm.get()))
-        except ValueError:
-            messagebox.showerror("Invalid input", "Cutting data must be numbers.", parent=self)
-            return
-        self._tool.cutting[mid] = cd
-        self._refresh_cutting_tree(mid)
-
     def _remove_cutting(self):
-        sel = self._cut_tree.selection()
-        if not sel or self._tool is None:
+        if self._tool is None or self._cut_mid is None:
             return
-        self._tool.cutting.pop(sel[0], None)
+        self._tool.cutting.pop(self._cut_mid, None)
+        self._cut_mid = None
         self._refresh_cutting_tree()
 
     def _recommend_cutting(self):
-        """Open the recommendation for the shown tool and chosen material;
-        accepted values fill the cutting form (Set stores them)."""
-        if self._tool is None:
+        """Open the recommendation for the shown tool and the material the
+        form edits; accepted values are stored and shown in the form."""
+        if self._tool is None or self._cut_mid is None:
             return
-        m = self.library.find_material(self._chosen_material_id())
+        m = self.library.find_material(self._cut_mid)
         if m is None:
-            messagebox.showwarning("No material", "Choose a material first.", parent=self)
             return
         if not m.has_reference():
             messagebox.showinfo(
@@ -2140,10 +2192,12 @@ class ToolLibraryDialog(tk.Toplevel):
                 f"\"{m.name}\" has no reference cutting data.\n\n"
                 "Enter it, or load a preset, on the Materials tab.", parent=self)
             return
+        self._commit_cutting_form()
         dlg = CuttingRecommendationDialog(self, self._tool, m, *self._machine_limits)
         self.grab_set()
         if dlg.result is not None:
-            self._fill_cutting_form(dlg.result)
+            self._tool.cutting[m.id] = dlg.result
+            self._refresh_cutting_tree(m.id)
 
     # ------------------------------------------------------------------ #
     #  Materials tab
@@ -2368,6 +2422,7 @@ class ToolLibraryDialog(tk.Toplevel):
                                  parent=self)
 
     def _confirm(self):
+        self._commit_cutting_form()
         for t in self.library.sorted_tools():
             if not t.name.strip():
                 messagebox.showerror("Missing name", "Every tool needs a name.", parent=self)
@@ -2439,24 +2494,38 @@ class CuttingRecommendationDialog(tk.Toplevel):
         calc = SectionFrame(outer, "Calculation")
         calc.pack(fill=tk.X, pady=(8, 0))
         self._calc_labels = {}
-        rows = (("d",       "Cutter diameter d"),
-                ("z",       "Flutes z"),
-                ("vc",      "Cutting speed vc"),
-                ("fz",      "Feed per tooth fz"),
-                ("n_calc",  "n = vc·1000 / (π·d)"),
-                ("rpm",     "Spindle speed"),
-                ("feed",    "Feed vf = n·z·fz"),
-                ("vc_eff",  "Effective vc"),
-                ("fz_eff",  "Effective fz"),
-                ("plunge",  f"Plunge = vf / {round(1 / PLUNGE_FRACTION)}"),
-                ("sd",      "Step-down"))
+        # Separators split the rows into the inputs and the spindle speed
+        # they ask for, the cutting data "Use values" stores (spindle speed
+        # and feed rate highlighted), and the cutting speed and feed per
+        # tooth that data actually gives.
+        blocks = (
+            (None, (("d",      "Cutter diameter d"),
+                    ("z",      "Number of flutes z"),
+                    ("vc",     "Cutting speed vc"),
+                    ("fz",     "Feed per tooth fz"),
+                    ("n_calc", "Calculated spindle speed = vc·1000 / (π·d)"))),
+            ("Result.TLabel", (("rpm",  "Spindle speed n"),
+                               ("feed", "Feed rate vf = n·z·fz"))),
+            (None, (("plunge", f"Plunge rate = vf / {round(1 / PLUNGE_FRACTION)}"),
+                    ("sd",     "Step-down"))),
+            ("Muted.TLabel", (("vc_eff", "Effective cutting speed = π·d·n / 1000"),
+                              ("fz_eff", "Effective feed per tooth = vf / (n·z)"))),
+        )
         grid = ttk.Frame(calc)
         grid.pack(fill=tk.X)
-        for r, (key, text) in enumerate(rows):
-            ttk.Label(grid, text=text).grid(row=r, column=0, sticky=tk.W, pady=1)
-            lbl = ttk.Label(grid, text="", anchor=tk.E)
-            lbl.grid(row=r, column=1, sticky=tk.E, padx=(16, 0), pady=1)
-            self._calc_labels[key] = lbl
+        r = 0
+        for i, (style, rows) in enumerate(blocks):
+            if i in (1, 3):
+                ttk.Separator(grid).grid(row=r, column=0, columnspan=2,
+                                         sticky=tk.EW, pady=4)
+                r += 1
+            kw = {"style": style} if style else {}
+            for key, text in rows:
+                ttk.Label(grid, text=text, **kw).grid(row=r, column=0, sticky=tk.W, pady=1)
+                lbl = ttk.Label(grid, text="", anchor=tk.E, **kw)
+                lbl.grid(row=r, column=1, sticky=tk.E, padx=(16, 0), pady=1)
+                self._calc_labels[key] = lbl
+                r += 1
         grid.columnconfigure(1, weight=1)
         self._notes = ttk.Label(calc, text="", wraplength=360, style="Warning.TLabel",
                                 justify=tk.LEFT)

@@ -2,10 +2,11 @@
 
 ``apply(root, mode)`` sets the theme, the UI font family and the colours of
 the app's own label styles (``Muted.TLabel``, ``Warning.TLabel``,
-``Error.TLabel``, ``Heading.TLabel``, ``SelectedStepInfo.TLabel``). Widgets
-that are not ttk (tk.Text, tk.Listbox, tk.Canvas, tk.PanedWindow, menus)
-take their colours from the palette sv-ttk sets with ``tk_setPalette``, so
-they must not set their own background. Without sv-ttk installed the
+``Error.TLabel``, ``Heading.TLabel``, ``SelectedStepInfo.TLabel``,
+``Result.TLabel``). Widgets that are not ttk (tk.Text, tk.Listbox,
+tk.Canvas, tk.PanedWindow, menus) take their colours from the palette
+sv-ttk sets with ``tk_setPalette``, so they must not set their own
+background. Without sv-ttk installed the
 built-in ``clam`` theme is used, always light.
 
 The chosen mode is a user-wide preference, kept in ``appearance.json`` next
@@ -365,6 +366,8 @@ def _configure_styles(root):
     style.configure('SelectedStepInfo.TLabel', font='AppBoldFont',
                     foreground=c['accent'])
     style.configure('Toggle.TLabel', font='AppBoldFont',
+                    foreground=c['accent'])
+    style.configure('Result.TLabel', font='AppBoldFont',
                     foreground=c['accent'])
     if sv_ttk is None:
         _configure_clam_accent(style)
