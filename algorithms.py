@@ -3383,16 +3383,21 @@ class _RegionRunner:
     every WAIT_S seconds, since memory freed elsewhere sends no signal.
     Where memory can't be read, the budget is erosion_cache.FALLBACK_BYTES.
     Use it as a context manager: leaving it cancels the jobs not yet
-    started and waits for the running ones.
+    started and waits for the running ones. Leaving it by an exception
+    (a cancelled computation) also drops the jobs still waiting for room,
+    so only the jobs already computing are waited for.
 
     memory : a function returning (total, available) bytes or None, as
              erosion_cache.system_memory (the default).
+    check  : a function result() calls every WAIT_S seconds while it waits
+             for a job; it raises to abandon the wait (the progress
+             callback's cancellation). None for none.
     """
 
     AVAILABLE_FRACTION = 0.5
     WAIT_S = 0.1
 
-    def __init__(self, max_workers=None, memory=None):
+    def __init__(self, max_workers=None, memory=None, check=None):
         import os
         import threading
         from concurrent.futures import ThreadPoolExecutor
@@ -3403,6 +3408,8 @@ class _RegionRunner:
         self._pool = ThreadPoolExecutor(max_workers=max_workers or os.cpu_count() or 1)
         self._cond = threading.Condition()
         self._running = 0
+        self._check = check
+        self._abandoned = False   # set on leaving by an exception
 
     def _budget(self):
         """The bytes the running jobs may hold together, from the memory
@@ -3417,9 +3424,13 @@ class _RegionRunner:
         """Run fn() on the pool once nbytes fit the budget; returns its
         Future."""
         def run():
+            from concurrent.futures import CancelledError
             with self._cond:
-                while self._running and self._running + nbytes > self._budget():
+                while (not self._abandoned and self._running
+                       and self._running + nbytes > self._budget()):
                     self._cond.wait(self.WAIT_S)
+                if self._abandoned:
+                    raise CancelledError()
                 self._running += nbytes
             try:
                 return fn()
@@ -3429,10 +3440,25 @@ class _RegionRunner:
                     self._cond.notify_all()
         return self._pool.submit(run)
 
+    def result(self, future):
+        """future's result, calling check every WAIT_S seconds until it
+        is ready."""
+        from concurrent.futures import TimeoutError as FutureTimeout
+        while True:
+            try:
+                return future.result(timeout=self.WAIT_S)
+            except FutureTimeout:
+                if self._check is not None:
+                    self._check()
+
     def __enter__(self):
         return self
 
-    def __exit__(self, *exc):
+    def __exit__(self, exc_type, *exc):
+        if exc_type is not None:
+            with self._cond:
+                self._abandoned = True
+                self._cond.notify_all()
         self._pool.shutdown(wait=True, cancel_futures=True)
 
 
@@ -3524,13 +3550,15 @@ _ZIGZAG_REGION_BYTES_PER_PX = 32
 
 def _pocket_infill(pocket_mask, level_norm, level_mm, pattern, step_mm,
                    raster_offset_pct, cut_direction, px_per_mm, H, _ox, _oy,
-                   max_depth, tool_radius_mm=None):
+                   max_depth, tool_radius_mm=None, check=None):
     """Pocket's per-region infill of *pocket_mask* at one flat depth.
 
     level_norm / level_mm : the floor depth, normalised and in mm.
     pattern               : _pocket_pattern(raster_dir, cut_direction).
     tool_radius_mm        : the tool's radius, for Onion Skin's spines
                             (_onion_skin_chains); None for none.
+    check                 : called while the regions are awaited; raises
+                            to cancel (see _RegionRunner).
 
     Returns (segs, seg_region_ids, chain_parents, region_contours,
     labeled_regions, flat_depth, n_regions): the full-depth segments (lists
@@ -3545,7 +3573,7 @@ def _pocket_infill(pocket_mask, level_norm, level_mm, pattern, step_mm,
     _start_pocket_infill shares one runner between several calls.
     """
     regions = _LabeledRegions(pocket_mask)
-    with _RegionRunner() as runner:
+    with _RegionRunner(check=check) as runner:
         segs, seg_region_ids, chain_parents, region_contours = _start_pocket_infill(
             regions, level_norm, level_mm, pattern, step_mm,
             raster_offset_pct, cut_direction, px_per_mm, H, _ox, _oy,
@@ -3694,7 +3722,7 @@ def _start_pocket_infill(regions, level_norm, level_mm, pattern, step_mm,
         # Zig-Zag only: each region's own boundary ring(s).
         region_contours = {}
         for region_id, future in jobs:
-            segs, parents, contours = future.result()
+            segs, parents, contours = runner.result(future)
             base = len(full_depth_segs)
             full_depth_segs.extend(segs)
             seg_region_ids.extend([region_id] * len(segs))
@@ -4131,7 +4159,8 @@ def compute_pocket_toolpath(depth_map, n_grey_levels, tool,
      labeled_regions, flat_depth, n_regions) = _pocket_infill(
         pocket_mask, target_z_norm, pocket_depth_mm, pattern, step_mm,
         raster_offset_pct, cut_direction, px_per_mm, H, _ox, _oy, max_depth,
-        tool_radius_mm=0.5 * tool.diameter_mm)
+        tool_radius_mm=0.5 * tool.diameter_mm,
+        check=lambda: progress(40, ""))
     progress(40, f"Phase 1: generated infill for {n_regions} pocket region(s).")
     IS_ZIGZAG, IS_ONION = pattern.is_zigzag, pattern.is_onion
 
@@ -4481,12 +4510,16 @@ def compute_level_clearing_toolpath(depth_map, n_grey_levels, tool,
     air_pruned_mm = 0.0
     n_regions_per_level = []
     n_lv = max(len(levels), 1)
+    # The percentage last reported, which the runner re-reports (without a
+    # message) while it waits for regions, so a cancel takes effect then.
+    stage_pct = [40.0]
     # Every level's regions are submitted to one runner before any is
     # collected, so that the regions of all levels compute in parallel.
-    with _RegionRunner() as runner:
+    with _RegionRunner(check=lambda: progress(stage_pct[0], "")) as runner:
         pending = []
         for k, (z, z_mm) in enumerate(zip(levels, levels_mm)):
-            progress(40 + 5 * k / n_lv,
+            stage_pct[0] = 40 + 5 * k / n_lv
+            progress(stage_pct[0],
                      f"Level {k + 1}/{len(levels)} at z={z_mm:.3f} mm: regions…")
             regions = _LevelRegions(level_map, k)
             pending.append((regions, _start_pocket_infill(
@@ -4494,7 +4527,8 @@ def compute_level_clearing_toolpath(depth_map, n_grey_levels, tool,
                 cut_direction, px_per_mm, H, _ox, _oy, max_depth, runner,
                 tool_radius_mm=0.5 * tool.diameter_mm)))
         for k, z_mm in enumerate(levels_mm):
-            progress(45 + 15 * k / n_lv,
+            stage_pct[0] = 45 + 15 * k / n_lv
+            progress(stage_pct[0],
                      f"Level {k + 1}/{len(levels)} at z={z_mm:.3f} mm: infill…")
             regions, finish = pending[k]
             segs, seg_region_ids, chain_parents, region_contours = finish()

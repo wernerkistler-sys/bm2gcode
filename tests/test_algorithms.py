@@ -2436,6 +2436,40 @@ check("cancelling Level Clearing's infill raises through",
 check("a cancelled Level Clearing leaves its pool shut down",
       _made and _made[0]._pool._shutdown and _made[0]._running == 0)
 
+# A cancel takes effect while a region is awaited (check), and the jobs
+# still waiting for room are dropped rather than run.
+_ran = []
+_check_calls = []
+
+
+def _cancel_check():
+    _check_calls.append(_time.monotonic())
+    raise _Cancel()
+
+
+def _slow_job(name):
+    _time.sleep(0.6)
+    _ran.append(name)
+
+
+_t0 = _time.monotonic()
+try:
+    with _RegionRunner(max_workers=3, memory=lambda: (1 << 30, 0),
+                       check=_cancel_check) as _cr:
+        _slow = _cr.submit(lambda: _slow_job("first"), 600)
+        _waiting = [_cr.submit(lambda i=i: _slow_job(f"waiting{i}"), 600)
+                    for i in range(2)]
+        _cr.result(_slow)
+    _raised = False
+except _Cancel:
+    _raised = True
+_elapsed = _time.monotonic() - _t0
+check("a check raising while a region is awaited cancels at once",
+      _raised and _check_calls and _check_calls[0] - _t0 < 0.4)
+check("cancelling drops the jobs waiting for room",
+      _ran == ["first"] and _elapsed < 1.0
+      and all(f.cancelled() or f.exception() is not None for f in _waiting))
+
 
 
 # --------------------------------------------------------------------------
