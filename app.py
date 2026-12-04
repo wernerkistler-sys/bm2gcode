@@ -461,6 +461,7 @@ class GCodeGeneratorApp:
         self._steps_nb = ttk.Notebook(p)
         self._steps_nb.pack(fill=tk.X, pady=(0, 4))
         self._steps_nb.bind("<<NotebookTabChanged>>", self._on_step_tab_changed)
+        self._fit_steps_nb_pending = False
 
         # ── 2. G-code Info ────────────────────────────────────────────
         # Must be created before _add_step() so that info labels can attach.
@@ -1010,6 +1011,31 @@ class GCodeGeneratorApp:
         # placeholder, not the real content height. Force that pass now.
         tab.update_idletasks()
         self._layers_nb.configure(height=tab.winfo_reqheight())
+
+    def _fit_steps_nb(self):
+        """Pin self._steps_nb's -height to the selected step tab's content,
+        at idle time so several layout changes in a row fit it once. Like
+        the Sources notebook (see _build_layers_notebook), the Steps
+        notebook would otherwise take the height of its tallest tab, and a
+        step whose algorithm shows fewer widgets would carry a dead strip
+        between its Tool group and its button grid."""
+        if self._fit_steps_nb_pending:
+            return
+        self._fit_steps_nb_pending = True
+
+        def _fit():
+            self._fit_steps_nb_pending = False
+            try:
+                tab_id = self._steps_nb.select()
+            except tk.TclError:
+                return
+            if not tab_id:
+                return
+            tab = self._steps_nb.nametowidget(tab_id)
+            tab.update_idletasks()
+            self._steps_nb.configure(height=tab.winfo_reqheight())
+
+        self.root.after_idle(_fit)
 
     def _refresh_layer_tabs(self):
         """(Re)build every source tab from self.layers. Full teardown/
@@ -1948,6 +1974,7 @@ class GCodeGeneratorApp:
 
             if hasattr(self, '_view_menu'):
                 self._on_display_mode_changed()
+            self._fit_steps_nb()
 
         step['refresh_layout'] = _refresh_layout
         # The widgets packed above already form the default algorithm's
@@ -5140,6 +5167,7 @@ class GCodeGeneratorApp:
         tab's Visible checkbox and the live preview to match."""
         tab_id = self._steps_nb.select()
         self._highlight_selected_step_info()
+        self._fit_steps_nb()
         if not tab_id or not hasattr(self, 'display_mode_var'):
             return
         selected = self._steps_nb.index(tab_id)
