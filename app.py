@@ -1,5 +1,4 @@
 import tkinter as tk
-import tkinter.font as tkfont
 from tkinter import ttk, filedialog, messagebox, simpledialog
 import contextlib
 import copy
@@ -78,6 +77,7 @@ from tool_library import (ToolLibrary, cutting_for, step_values_from, sync_state
 from dressup import RampSettings, BackoffSettings, ArcSettings, TabSettings
 import layers as layers_mod
 import machine_defaults
+import theme
 import stl_mesh
 import tool_profile
 
@@ -132,8 +132,14 @@ class GCodeGeneratorApp:
         # to; None for an untitled project.
         self._project_path = None
         self._title_shown = None
-        self.root.geometry("1240x780")
+        self.root.geometry("1280x800")
         self.root.minsize(940, 560)
+
+        # Light or dark, a user-wide preference; applied before any widget
+        # is built so every widget starts out with the theme's fonts.
+        self._appearance_path = theme.default_path()
+        self.theme_var = tk.StringVar(value=theme.apply(
+            self.root, theme.load_mode(self._appearance_path)))
 
         # User-wide default machine settings, which seed the settings of the
         # startup project and of every new project.
@@ -335,6 +341,15 @@ class GCodeGeneratorApp:
         self._view_menu.add_separator()
         self._view_menu.add_command(label="Reset Zoom  (double-click)",
                                     command=self._reset_zoom_and_render)
+        self._view_menu.add_separator()
+        theme_menu = tk.Menu(self._view_menu, tearoff=0)
+        for mode in theme.MODES:
+            theme_menu.add_radiobutton(
+                label=mode.capitalize(), variable=self.theme_var, value=mode,
+                command=self._on_theme_chosen)
+        self._view_menu.add_cascade(
+            label="Theme", menu=theme_menu,
+            state=tk.NORMAL if theme.available() else tk.DISABLED)
 
         menubar.add_cascade(label="View", menu=self._view_menu)
 
@@ -378,6 +393,14 @@ class GCodeGeneratorApp:
         self.root.bind("<Key-s>", _make_toggle_handler(self.show_shading_var))
         self.root.bind("<Key-u>", _make_toggle_handler(self.show_overhangs_var))
 
+    def _on_theme_chosen(self):
+        """View → Theme: switch to the chosen mode and keep it as the
+        user-wide preference."""
+        mode = theme.apply(self.root, self.theme_var.get())
+        self.theme_var.set(mode)
+        if not theme.save_mode(self._appearance_path, mode):
+            self.status_var.set("Could not save the theme preference.")
+
     # ------------------------------------------------------------------ #
     #  Top-level layout
     # ------------------------------------------------------------------ #
@@ -395,9 +418,14 @@ class GCodeGeneratorApp:
                   ).pack(side=tk.RIGHT)
 
         # Horizontal pane: sidebar | right column
-        pane = tk.PanedWindow(self.root, orient=tk.HORIZONTAL, sashwidth=5,
-                              sashrelief=tk.RAISED, bg="#bbbbbb")
+        pane = tk.PanedWindow(self.root, orient=tk.HORIZONTAL, sashwidth=6,
+                              sashrelief=tk.FLAT, borderwidth=0)
         pane.pack(fill=tk.BOTH, expand=True)
+
+        def _sash_colour():
+            pane.configure(background=theme.colors()['sash'])
+        _sash_colour()
+        theme.on_change(_sash_colour, pane)
 
         # ── Right column: image canvas ────────────────────────────────
         right = ttk.Frame(pane)
@@ -405,9 +433,9 @@ class GCodeGeneratorApp:
         self._build_right_panel(right)
 
         # ── Sidebar ────────────────────────────────────────────────────
-        sidebar_outer = ttk.Frame(pane, width=315)
+        sidebar_outer = ttk.Frame(pane, width=350)
         sidebar_outer.pack_propagate(False)
-        pane.add(sidebar_outer, minsize=280, stretch="never")
+        pane.add(sidebar_outer, minsize=310, stretch="never")
         self._build_scrollable_sidebar(sidebar_outer)
 
     # ------------------------------------------------------------------ #
@@ -471,13 +499,9 @@ class GCodeGeneratorApp:
         # Info lines wrap at the frame's width, so a warning takes one line
         # wherever the sidebar is wide enough.
         self._info_frame.bind("<Configure>", self._on_info_frame_configure)
-        # The selected step's info line is bold and in an accent blue, so it
-        # stands out from the other steps' lines.
-        bold = tkfont.nametofont("TkDefaultFont").copy()
-        bold.configure(weight="bold")
-        self._selected_info_font = bold
-        ttk.Style().configure("SelectedStepInfo.TLabel", font=bold,
-                              foreground="#1a5fb4")
+        # The selected step's info line uses the bold, accent-coloured
+        # SelectedStepInfo.TLabel style (see theme.py), so it stands out
+        # from the other steps' lines.
 
         self._add_step()   # start with one step
 
@@ -548,7 +572,7 @@ class GCodeGeneratorApp:
         ttk.Label(eff_row, text="Effective resolution").pack(side=tk.LEFT)
         self.effective_resolution_var = tk.StringVar(value="—")
         ttk.Label(eff_row, textvariable=self.effective_resolution_var,
-                  foreground="#666666").pack(side=tk.RIGHT)
+                  style="Muted.TLabel").pack(side=tk.RIGHT)
 
         self.max_depth = LabeledEntry(tab, "Max cut depth", "mm", DEFAULTS["max_depth"],
                                       minval=0.01, maxval=200.0, increment=1.0)
@@ -914,7 +938,7 @@ class GCodeGeneratorApp:
             # Forced to Replace at composite time regardless of what's
             # stored (see layers.composite) -- so it isn't user-editable.
             ttk.Label(blend_row, text="Replace (base source)",
-                      foreground="#666666").pack(side=tk.RIGHT)
+                      style="Muted.TLabel").pack(side=tk.RIGHT)
         else:
             ttk.Combobox(blend_row, textvariable=blend_var,
                         values=BLEND_MODES, state="readonly", width=22
@@ -1150,7 +1174,7 @@ class GCodeGeneratorApp:
         self._relabel_step_tabs()
 
         # 2×2 button grid — all four buttons share equal width and height
-        ttk.Button(bf, text="Compute",
+        ttk.Button(bf, text="Compute", style="Accent.TButton",
                    command=lambda s=step: self._compute_step(s)
                    ).grid(row=0, column=0, sticky="ew", padx=(0, 2), pady=(0, 2))
         ttk.Button(bf, text="Dress-up…",
@@ -1448,7 +1472,7 @@ class GCodeGeneratorApp:
 
         step['reghole_hint_var'] = tk.StringVar(value="")
         reghole_hint = ttk.Label(reghole_frame, textvariable=step['reghole_hint_var'],
-                                 foreground="#666666", wraplength=230, justify=tk.LEFT)
+                                 style="Muted.TLabel", wraplength=260, justify=tk.LEFT)
         reghole_hint.pack(fill=tk.X, pady=(2, 0))
         step['reghole_hint'] = reghole_hint
 
@@ -1545,7 +1569,7 @@ class GCodeGeneratorApp:
         step['library_cb'] = library_cb
         step['tool_status_var'] = tk.StringVar(value="")
         ttk.Label(tool_lf, textvariable=step['tool_status_var'],
-                  foreground="#c07000").pack(anchor=tk.E)
+                  style="Warning.TLabel").pack(anchor=tk.E)
 
         profile_row = ttk.Frame(tool_lf)
         profile_row.pack(fill=tk.X, pady=(0, 4))
@@ -2244,6 +2268,9 @@ class GCodeGeneratorApp:
         self.ax.set_visible(False)
 
         self.mpl_canvas = FigureCanvasTkAgg(self.fig, master=parent)
+        # Matplotlib creates its Tk canvas white; where the figure's whole
+        # pixels fall short of the widget, a dark edge matches the view.
+        self.mpl_canvas.get_tk_widget().configure(background="#2b2b2b")
         self.mpl_canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
         self.mpl_canvas.draw()
 
@@ -2278,8 +2305,7 @@ class GCodeGeneratorApp:
         self.placeholder = ttk.Label(
             parent,
             text="Open a source via File → Open Source…",
-            font=("Helvetica", 13),
-            foreground="#888888",
+            style="Placeholder.TLabel",
         )
         self.placeholder.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
 

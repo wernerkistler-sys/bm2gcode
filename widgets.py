@@ -16,6 +16,7 @@ from tool_library import (ToolLibrary, ToolDef, Material, CuttingData,
                           new_id, format_value, recommend_cutting,
                           FZ_DIAMETERS_MM, MATERIAL_PRESETS, PLUNGE_FRACTION)
 import machine_defaults
+import theme
 import stl_mesh
 import tool_profile
 
@@ -90,8 +91,7 @@ class ProgressDialog(tk.Toplevel):
         outer.columnconfigure(0, weight=1)
         outer.rowconfigure(1, weight=1)
 
-        ttk.Label(outer, text=title,
-                  font=("Helvetica", 11, "bold")).grid(
+        ttk.Label(outer, text=title, style="Heading.TLabel").grid(
             row=0, column=0, columnspan=2, sticky=tk.W, pady=(0, 8))
 
         # Scrollable message log
@@ -101,8 +101,8 @@ class ProgressDialog(tk.Toplevel):
         txt_frame.columnconfigure(0, weight=1)
         txt_frame.rowconfigure(0, weight=1)
         self._log_text = tk.Text(txt_frame, height=10, wrap=tk.WORD,
-                                 state=tk.DISABLED, relief=tk.SUNKEN,
-                                 bg="#f7f7f7", font=("Courier", 9))
+                                 state=tk.DISABLED, font="TkFixedFont")
+        theme.style_field(self._log_text)
         sb = ttk.Scrollbar(txt_frame, command=self._log_text.yview)
         self._log_text.configure(yscrollcommand=sb.set)
         self._log_text.grid(row=0, column=0, sticky="nsew")
@@ -114,7 +114,7 @@ class ProgressDialog(tk.Toplevel):
         self._bar.grid(row=2, column=0, sticky="ew", pady=(0, 4))
         self._pct_var = tk.StringVar(value="0 %")
         ttk.Label(outer, textvariable=self._pct_var,
-                  font=("Helvetica", 10, "bold"), width=6,
+                  font=theme.font("bold"), width=6,
                   anchor=tk.E).grid(row=2, column=1, sticky=tk.E, padx=(6, 0))
 
         # Buttons
@@ -245,7 +245,7 @@ class LabeledEntry(ttk.Frame):
                                  from_=minval, to=maxval, increment=increment)
         self.entry.pack(side=tk.RIGHT)
         if unit:
-            ttk.Label(self, text=unit, foreground="#666666").pack(side=tk.RIGHT, padx=(0, 3))
+            ttk.Label(self, text=unit, style="Muted.TLabel").pack(side=tk.RIGHT, padx=(0, 3))
         self.auto_var = None
         self._auto_checkbutton = None
         if auto_label is not None:
@@ -456,7 +456,7 @@ class SectionFrame(ttk.LabelFrame):
         # like every other SectionFrame's title, instead of floating as a
         # separate line of ordinary content inside the frame.
         self._toggle_lbl = ttk.Label(parent, text=self._caption(),
-                                     cursor="hand2", font=("Helvetica", 9, "bold"))
+                                     cursor="hand2", style="Toggle.TLabel")
         super().__init__(parent, labelwidget=self._toggle_lbl, padding=(8, 6), **kw)
         self._toggle_lbl.bind("<Button-1>", lambda e: self._toggle())
 
@@ -606,7 +606,7 @@ class SettingsDialog(tk.Toplevel):
         # ── Buttons ───────────────────────────────────────────────────
         btn_row = ttk.Frame(outer)
         btn_row.pack(fill=tk.X, pady=(4, 0))
-        ttk.Button(btn_row, text="OK",     command=self._confirm).pack(side=tk.RIGHT, padx=(6, 0))
+        ttk.Button(btn_row, text="OK", style="Accent.TButton", command=self._confirm).pack(side=tk.RIGHT, padx=(6, 0))
         ttk.Button(btn_row, text="Cancel", command=self._cancel).pack(side=tk.RIGHT)
         ttk.Button(btn_row, text="Save as Default",
                    command=self._save_as_default).pack(side=tk.LEFT)
@@ -626,8 +626,8 @@ class SettingsDialog(tk.Toplevel):
     def _make_text_area(parent, height=6):
         f = ttk.Frame(parent)
         f.pack(fill=tk.BOTH, expand=True)
-        txt = tk.Text(f, height=height, wrap=tk.NONE,
-                      font=("Courier", 9), relief=tk.SUNKEN)
+        txt = tk.Text(f, height=height, wrap=tk.NONE, font="TkFixedFont")
+        theme.style_field(txt)
         sb_y = ttk.Scrollbar(f, orient=tk.VERTICAL,   command=txt.yview)
         sb_x = ttk.Scrollbar(f, orient=tk.HORIZONTAL, command=txt.xview)
         txt.configure(yscrollcommand=sb_y.set, xscrollcommand=sb_x.set)
@@ -877,13 +877,13 @@ class DressUpDialog(tk.Toplevel):
             ttk.Label(du_sf, text="Ramp-in and back-off are not used by Undercut: "
                                   "both move sideways at cutting depth, which "
                                   "under an overhang could hit the part.",
-                      foreground="#666666", wraplength=380, justify=tk.LEFT
+                      style="Muted.TLabel", wraplength=380, justify=tk.LEFT
                       ).pack(fill=tk.X, pady=(4, 0))
 
         # ── Buttons ───────────────────────────────────────────────────
         btn_row = ttk.Frame(outer)
         btn_row.pack(fill=tk.X, pady=(4, 0))
-        ttk.Button(btn_row, text="OK",     command=self._confirm).pack(side=tk.RIGHT, padx=(6, 0))
+        ttk.Button(btn_row, text="OK", style="Accent.TButton", command=self._confirm).pack(side=tk.RIGHT, padx=(6, 0))
         ttk.Button(btn_row, text="Cancel", command=self._cancel).pack(side=tk.RIGHT)
 
         # Centre on parent
@@ -1086,7 +1086,7 @@ class ProfileEditorDialog(tk.Toplevel):
         self._info_var = tk.StringVar()
         ttk.Label(left, textvariable=self._info_var, justify=tk.LEFT,
                   wraplength=self._CANVAS_W).pack(anchor=tk.W, pady=(6, 0))
-        ttk.Label(left, foreground="#666666", justify=tk.LEFT, wraplength=self._CANVAS_W,
+        ttk.Label(left, style="Muted.TLabel", justify=tk.LEFT, wraplength=self._CANVAS_W,
                   text="Drag points and handles (Shift+drag a handle for a sharp corner). "
                        "Double-click the curve to add a point, Delete removes the "
                        "selected one. Wheel zooms, right-drag pans, Ctrl+Z undoes."
@@ -1146,7 +1146,7 @@ class ProfileEditorDialog(tk.Toplevel):
 
         btn_row = ttk.Frame(right)
         btn_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
-        ttk.Button(btn_row, text="OK", command=self._confirm).pack(side=tk.RIGHT, padx=(6, 0))
+        ttk.Button(btn_row, text="OK", style="Accent.TButton", command=self._confirm).pack(side=tk.RIGHT, padx=(6, 0))
         ttk.Button(btn_row, text="Cancel", command=self._cancel).pack(side=tk.RIGHT)
 
         c = self._canvas
@@ -1233,7 +1233,7 @@ class ProfileEditorDialog(tk.Toplevel):
         c.create_line(x_axis, 0, x_axis, H, fill="#707070", dash=(4, 3))
         c.create_line(0, y_tip, W, y_tip, fill="#707070")
         c.create_text(W - 4, H - 4, anchor=tk.SE, fill="#808080",
-                      text=f"grid {format_value(step)} mm", font=("TkDefaultFont", 8))
+                      text=f"grid {format_value(step)} mm", font=theme.font("small"))
 
         pts = tool_profile.sample_profile(self._nodes)
         rh = tool_profile.radial_height(self._nodes)
@@ -1570,7 +1570,7 @@ class ToolLibraryDialog(tk.Toplevel):
         btn_row.pack(fill=tk.X, pady=(8, 0))
         ttk.Button(btn_row, text="Import…", command=self._import).pack(side=tk.LEFT)
         ttk.Button(btn_row, text="Export…", command=self._export).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(btn_row, text="OK",     command=self._confirm).pack(side=tk.RIGHT, padx=(6, 0))
+        ttk.Button(btn_row, text="OK", style="Accent.TButton", command=self._confirm).pack(side=tk.RIGHT, padx=(6, 0))
         ttk.Button(btn_row, text="Cancel", command=self._cancel).pack(side=tk.RIGHT)
 
         self._refresh_tool_tree(select_tool_id)
@@ -1726,7 +1726,7 @@ class ToolLibraryDialog(tk.Toplevel):
         self._cut_plunge.grid(row=2, column=0, columnspan=2, sticky=tk.EW, pady=2)
         self._cut_rpm.grid(row=1, column=2, sticky=tk.EW, padx=(12, 0), pady=2)
         self._cut_sd.grid(row=2, column=2, sticky=tk.EW, padx=(12, 0), pady=2)
-        self._cut_stats = ttk.Label(cform, foreground="#666666")
+        self._cut_stats = ttk.Label(cform, style="Muted.TLabel")
         self._cut_stats.grid(row=1, column=3, sticky=tk.W, padx=(8, 0))
         for le in (self._cut_feed, self._cut_rpm, self._diam, self._flutes):
             le.committed_var.trace_add("write", self._update_cut_stats)
@@ -1954,7 +1954,7 @@ class ToolLibraryDialog(tk.Toplevel):
                 pts += [cx + x * scale, bottom - y * scale]
             c.create_polygon(pts, fill="#7a8ca3", outline="#d0d8e0")
             c.create_text(W / 2.0, pad / 2.0 + 2, text=f"Ø {format_value(t.diameter_mm)} mm",
-                          fill="#d0d8e0", font=("TkDefaultFont", 8))
+                          fill="#d0d8e0", font=theme.font("small"))
             return
         R  = t.diameter_mm / 2.0
         Rs = (t.shank_diameter_mm if t.shank_diameter_mm > 0 else t.diameter_mm) / 2.0
@@ -2016,7 +2016,7 @@ class ToolLibraryDialog(tk.Toplevel):
         if t.overall_length_mm > 0:
             label = f"Ø {format_value(t.diameter_mm)} · L {format_value(t.overall_length_mm)} mm"
         c.create_text(W / 2.0, pad / 2.0 + 2, text=label,
-                      fill=line, font=("TkDefaultFont", 8))
+                      fill=line, font=theme.font("small"))
 
     def _new_tool(self):
         t = ToolDef(id=new_id(), name="New tool", profile="End Mill", diameter_mm=6.0)
@@ -2150,6 +2150,7 @@ class ToolLibraryDialog(tk.Toplevel):
     # ------------------------------------------------------------------ #
     def _build_materials_tab(self, tab):
         self._mat_list = tk.Listbox(tab, height=10, exportselection=False)
+        theme.style_field(self._mat_list)
         self._mat_list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self._mat_list.bind("<<ListboxSelect>>", self._on_material_selected)
         btns = ttk.Frame(tab)
@@ -2194,7 +2195,7 @@ class ToolLibraryDialog(tk.Toplevel):
             self._mat_fz_entries.append(entry)
         ttk.Label(ref, text="Values come from the Stepcraft milling-parameter sheet;\n"
                             "between diameters fz is interpolated.",
-                  foreground="#666666").pack(anchor=tk.W, pady=(6, 0))
+                  style="Muted.TLabel").pack(anchor=tk.W, pady=(6, 0))
         for le in (self._mat_vc, self._mat_sd):
             le.committed_var.trace_add("write", self._on_material_data_changed)
         self._show_material(None)
@@ -2409,7 +2410,7 @@ class CuttingRecommendationDialog(tk.Toplevel):
         outer = ttk.Frame(self, padding=16)
         outer.pack(fill=tk.BOTH, expand=True)
         ttk.Label(outer, text=f"{tool.name} in {material.name}",
-                  font=("TkDefaultFont", 10, "bold")).pack(anchor=tk.W, pady=(0, 8))
+                  font=theme.font("bold")).pack(anchor=tk.W, pady=(0, 8))
 
         opts = SectionFrame(outer, "Options")
         opts.pack(fill=tk.X)
@@ -2457,16 +2458,16 @@ class CuttingRecommendationDialog(tk.Toplevel):
             lbl.grid(row=r, column=1, sticky=tk.E, padx=(16, 0), pady=1)
             self._calc_labels[key] = lbl
         grid.columnconfigure(1, weight=1)
-        self._notes = ttk.Label(calc, text="", wraplength=360, foreground="#a06000",
+        self._notes = ttk.Label(calc, text="", wraplength=360, style="Warning.TLabel",
                                 justify=tk.LEFT)
         self._notes.pack(anchor=tk.W, pady=(6, 0))
-        self._warnings = ttk.Label(calc, text="", wraplength=360, foreground="#c02020",
+        self._warnings = ttk.Label(calc, text="", wraplength=360, style="Error.TLabel",
                                    justify=tk.LEFT)
         self._warnings.pack(anchor=tk.W, pady=(4, 0))
 
         btn_row = ttk.Frame(outer)
         btn_row.pack(fill=tk.X, pady=(12, 0))
-        self._use_btn = ttk.Button(btn_row, text="Use values", command=self._confirm)
+        self._use_btn = ttk.Button(btn_row, text="Use values", style="Accent.TButton", command=self._confirm)
         self._use_btn.pack(side=tk.RIGHT, padx=(6, 0))
         ttk.Button(btn_row, text="Cancel", command=self._cancel).pack(side=tk.RIGHT)
 
@@ -2564,7 +2565,7 @@ class ApplyMaterialDialog(tk.Toplevel):
 
         btn_row = ttk.Frame(outer)
         btn_row.pack(fill=tk.X, pady=(12, 0))
-        ttk.Button(btn_row, text="Apply", command=self._confirm).pack(side=tk.RIGHT, padx=(6, 0))
+        ttk.Button(btn_row, text="Apply", style="Accent.TButton", command=self._confirm).pack(side=tk.RIGHT, padx=(6, 0))
         ttk.Button(btn_row, text="Don't apply", command=self._cancel).pack(side=tk.RIGHT)
 
         self.update_idletasks()
@@ -2685,12 +2686,12 @@ class ExportToolpathDialog(tk.Toplevel):
         # ── Suggested filename ────────────────────────────────────────────
         self._filename_var = tk.StringVar()
         ttk.Label(outer, textvariable=self._filename_var,
-                  foreground="#555555").pack(anchor=tk.W, pady=(0, 8))
+                  style="Muted.TLabel").pack(anchor=tk.W, pady=(0, 8))
 
         # ── Buttons ───────────────────────────────────────────────────────
         btn_row = ttk.Frame(outer)
         btn_row.pack(fill=tk.X)
-        ttk.Button(btn_row, text="OK",     command=self._confirm).pack(side=tk.RIGHT, padx=(6, 0))
+        ttk.Button(btn_row, text="OK", style="Accent.TButton", command=self._confirm).pack(side=tk.RIGHT, padx=(6, 0))
         ttk.Button(btn_row, text="Cancel", command=self._cancel).pack(side=tk.RIGHT)
 
         # Centre on parent
@@ -2873,13 +2874,13 @@ class ImportSTLDialog(tk.Toplevel):
                             variable=self.populate_var).pack(anchor=tk.W)
 
             ttk.Label(phys_sf, textvariable=self._preview_var,
-                      foreground="#555555").pack(anchor=tk.W, pady=(4, 0))
+                      style="Muted.TLabel").pack(anchor=tk.W, pady=(4, 0))
 
         # ── Buttons ──────────────────────────────────────────────────
         btn_row = ttk.Frame(outer)
         btn_row.pack(fill=tk.X, pady=(8, 0))
         ttk.Button(btn_row, text="Cancel", command=self._cancel).pack(side=tk.RIGHT)
-        ttk.Button(btn_row, text="Import", command=self._on_import).pack(
+        ttk.Button(btn_row, text="Import", style="Accent.TButton", command=self._on_import).pack(
             side=tk.RIGHT, padx=(0, 6))
 
         self._update_preview()

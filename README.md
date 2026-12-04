@@ -20,6 +20,8 @@ A set of visualization modes supports strategy planning. In addition to the 3D t
 
 Optional: `numba`, which computes tool accessibility and the Undercut step several times faster (`pip install numba`). Without it the same results are computed with scipy alone. Optional: `psutil`, which reports the free memory that the cache of tool accessibility surfaces adapts to; without it, the app reads it from the operating system directly on Linux and Windows, and elsewhere limits the cache to 1 GB.
 
+Optional: `sv-ttk`, the Sun Valley theme, which gives the window a modern flat look in dark or light (`pip install sv-ttk`; switch under View → Theme). Without it the app uses Tk's built-in `clam` theme, always light.
+
 ```bash
 git clone https://github.com/wernerkistler-sys/bm2gcode.git
 cd bm2gcode
@@ -564,6 +566,8 @@ The 2D modes draw at the screen's own resolution, whatever the canvas size: zoom
 - **Blue** — reached: the part of either kind that the computed Undercut steps up to the displayed step reach. It is a top-down outline: the head radius around every position where the tool fits under an overhang at some level, so a blue pixel may still hold uncut air at another depth.
 
 The first time the overlay is shown for an STL source, its mesh is read for the surface crossings, which can take a moment for a large mesh.
+
+**Theme** switches the window between **Dark** (the default) and **Light**. The choice is a user-wide preference, kept in `appearance.json` next to the tool library. It needs the optional `sv-ttk` package; without it the menu is disabled and the light `clam` theme is used. The view itself keeps its dark background in either theme.
 
 | Mode | Hotkey | Shows |
 |---|---|---|
