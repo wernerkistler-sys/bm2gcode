@@ -467,6 +467,9 @@ class GCodeGeneratorApp:
         ttk.Separator(p, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=8)
         self._info_frame = ttk.Frame(p)
         self._info_frame.pack(fill=tk.X)
+        # Info lines wrap at the frame's width, so a warning takes one line
+        # wherever the sidebar is wide enough.
+        self._info_frame.bind("<Configure>", self._on_info_frame_configure)
         # The selected step's info line is bold and in an accent blue, so it
         # stands out from the other steps' lines.
         bold = tkfont.nametofont("TkDefaultFont").copy()
@@ -1138,7 +1141,7 @@ class GCodeGeneratorApp:
         # Info label (shown in the G-code Info area below the notebook)
         step['info_var'] = tk.StringVar(value=f"Step {insert_at + 1}: not computed")
         lbl = ttk.Label(self._info_frame, textvariable=step['info_var'],
-                        wraplength=230, justify=tk.LEFT)
+                        wraplength=self._info_wraplength(), justify=tk.LEFT)
         step['info_label'] = lbl
         # Repack all info labels in step order so the new one appears correctly.
         for s in self.steps:
@@ -3030,15 +3033,28 @@ class GCodeGeneratorApp:
             else:
                 text = f"Step {i + 1}: {step.get('_info_stats', 'computed')}"
                 if not cur.own_current:
-                    text += "\n⚠ Outdated: inputs changed since computed"
+                    text += "\n⚠ Outdated: inputs changed"
                 elif not cur.cuts_current and not cur.prior_current:
-                    text += "\n⚠ Outdated: computed from an outdated earlier result"
+                    text += "\n⚠ Outdated: earlier step outdated"
                 elif not cur.cuts_current:
-                    text += f"\n⚠ Outdated: Step {i} changed since computed"
+                    text += f"\n⚠ Outdated: Step {i} changed"
                 elif not cur.result_current:
-                    text += "\nⓘ Preview outdated: an earlier step changed"
+                    text += "\nⓘ Preview outdated: earlier step changed"
             if var.get() != text:
                 var.set(text)
+
+    def _info_wraplength(self):
+        """Wrap length of the step info lines: the info frame's width, or
+        230 px before it is laid out."""
+        width = self._info_frame.winfo_width()
+        return width if width > 1 else 230
+
+    def _on_info_frame_configure(self, _event):
+        wraplength = self._info_wraplength()
+        for step in self.steps:
+            lbl = step.get('info_label')
+            if lbl is not None and str(lbl.cget('wraplength')) != str(wraplength):
+                lbl.configure(wraplength=wraplength)
 
     @staticmethod
     def _sideways_only(step):

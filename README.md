@@ -494,9 +494,9 @@ Tool path dress-ups (ramp-in, back-off, arc-rounding) are configured per step in
 **Outdated steps.** Every step's result map builds on the previous step's (it is what the 3D preview shows, and what the next step's Process Region and Avoid cutting air read). So a step's toolpath depends on its own inputs, and its result also depends on every earlier step. A step's own inputs are its parameters, feeds and linked tool included (stats and export use the values it was computed with), its depth map (the canvas settings and the placement, blend and content of each source it sees), and the machine settings Z safe and rapid feed. The info line below the steps marks a computed step:
 
 - **⚠ Outdated**: its toolpath and G-code no longer match the settings. The line gives the reason:
-  - *inputs changed since computed*: its own inputs changed.
-  - *Step k changed since computed*: its cuts read the previous step, and that step was recomputed, removed or inserted since. Recomputing this step makes it current.
-  - *computed from an outdated earlier result*: its cuts read the previous step, whose result is outdated (marked ⚠ Outdated or ⓘ Preview outdated), so recomputing this step alone keeps it outdated. Recompute from the first outdated step (Compute All Steps does that).
+  - *inputs changed*: its own inputs changed.
+  - *Step k changed*: its cuts read the previous step, and that step was recomputed, removed or inserted since. Recomputing this step makes it current.
+  - *earlier step outdated*: its cuts read the previous step, whose result is outdated (marked ⚠ Outdated or ⓘ Preview outdated), so recomputing this step alone keeps it outdated. Recompute from the first outdated step (Compute All Steps does that).
 - **ⓘ Preview outdated**: its toolpath is current, but an earlier step changed, so its result map (the preview, and the next step's input) is not.
 
 Changing a value back makes the step current again. Ramp-in, back-off and arc-rounded corners only affect G-code emission and never make a step outdated; Cutout tabs change the cut and do. **Export Toolpath…** marks outdated steps in its list and asks before exporting them.
