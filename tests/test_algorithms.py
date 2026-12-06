@@ -2668,6 +2668,31 @@ check("and still gives the int32 labels' graph",
       _lg_build(_lg_many_levels) == _lg_with_int32(_lg_many_levels))
 
 
+# Spine pieces split by short gaps of the medial axis are joined along it,
+# farther ones are left apart, and the bridges add no loops.
+_bs_skel = np.zeros((5, 60), dtype=bool)
+_bs_skel[2, 2:58] = True
+_bs_spine = np.zeros_like(_bs_skel)
+_bs_spine[2, 2:20] = True       # main piece
+_bs_spine[2, 22] = True         # 2 px gap
+_bs_spine[2, 24] = True         # 2 px gap
+_bs_spine[2, 45:50] = True      # 21 px gap
+_bs_out = _alg_mod._bridge_spine_gaps(_bs_spine, _bs_skel, 5.0)
+check("spine pieces a short gap apart are bridged along the medial axis",
+      _bs_out[2, 2:25].all() and not _bs_out[2, 25:45].any() and _bs_out[2, 45:50].all())
+check("bridging adds no pixel off the medial axis", not (_bs_out & ~_bs_skel).any())
+check("bridged spine pieces give one walk each",
+      len(_alg_mod._spine_walks(_bs_out)) == 2)
+check("a gap wider than the limit stays open",
+      (_alg_mod._bridge_spine_gaps(_bs_spine, _bs_skel, 1.0) == _bs_spine).all())
+_bs_ring = np.zeros((9, 9), dtype=bool)
+_bs_ring[1, 1:8] = _bs_ring[7, 1:8] = _bs_ring[1:8, 1] = _bs_ring[1:8, 7] = True
+_bs_ring_spine = _bs_ring.copy()
+_bs_ring_spine[1, 3:6] = _bs_ring_spine[7, 3:6] = False
+_bs_ring_out = _alg_mod._bridge_spine_gaps(_bs_ring_spine, _bs_ring, 10.0)
+check("bridges close no loop", (_bs_ring_out != _bs_ring).sum() == 3)
+
+
 print()
 if FAILURES:
     print(f"{len(FAILURES)} FAILURE(S):")

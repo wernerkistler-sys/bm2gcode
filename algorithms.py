@@ -2103,6 +2103,77 @@ def _stitch_onion_rings(rings, safe_mask_f, step_px, max_cands=200,
     return chains
 
 
+def _bridge_spine_gaps(spine_mask, skel, max_gap):
+    """spine_mask with its 8-connected pieces joined along the medial axis
+    skel wherever the gap between two pieces, measured along skel, is at
+    most max_gap. Where the uncut band thins out (towards a spine's ends),
+    its medial axis pixels alternate with ones outside it, and each would
+    otherwise be a spine of its own, with a detour of its own. The gaps
+    bridged are chosen as a minimum spanning forest over the pieces
+    (shortest gaps first, none that would join two pieces already joined),
+    so bridging adds no loops."""
+    from scipy.ndimage import label
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import dijkstra
+
+    pieces, n = label(spine_mask, structure=np.ones((3, 3), dtype=bool))
+    if n < 2:
+        return spine_mask
+    nodes = skel | spine_mask
+    rows, cols = np.nonzero(nodes)
+    m = len(rows)
+    index = np.full(nodes.shape, -1, dtype=np.int64)
+    index[rows, cols] = np.arange(m)
+    H, W = nodes.shape
+    ii, jj, ww = [], [], []
+    for dr, dc in ((0, 1), (1, -1), (1, 0), (1, 1)):
+        r2, c2 = rows + dr, cols + dc
+        ok = (r2 < H) & (c2 >= 0) & (c2 < W)
+        j = np.full(m, -1, dtype=np.int64)
+        j[ok] = index[r2[ok], c2[ok]]
+        ok = j >= 0
+        ii.append(np.nonzero(ok)[0])
+        jj.append(j[ok])
+        ww.append(np.full(int(ok.sum()), np.hypot(dr, dc)))
+    ii, jj, ww = np.concatenate(ii), np.concatenate(jj), np.concatenate(ww)
+    if not len(ii):
+        return spine_mask
+    graph = coo_matrix((ww, (ii, jj)), shape=(m, m)).tocsr()
+    piece_of = pieces[rows, cols]
+    sources = np.nonzero(piece_of > 0)[0]
+    dist, pred, src = dijkstra(graph, directed=False, indices=sources, min_only=True,
+                               return_predecessors=True, limit=max_gap)
+    # An edge between nodes reached from different pieces closes a gap of
+    # the reach of both ends plus the edge itself.
+    reached = np.isfinite(dist)
+    ok = reached[ii] & reached[jj]
+    ii, jj, ww = ii[ok], jj[ok], ww[ok]
+    pa, pb = piece_of[src[ii]], piece_of[src[jj]]
+    cost = dist[ii] + ww + dist[jj]
+    ok = (pa != pb) & (cost <= max_gap)
+    if not np.any(ok):
+        return spine_mask
+    root = list(range(n + 1))
+
+    def find(a):
+        while root[a] != a:
+            root[a] = root[root[a]]
+            a = root[a]
+        return a
+
+    out = spine_mask.copy()
+    for k in np.nonzero(ok)[0][np.argsort(cost[ok], kind="stable")]:
+        a, b = find(int(pa[k])), find(int(pb[k]))
+        if a == b:
+            continue
+        root[a] = b
+        for u in (int(ii[k]), int(jj[k])):
+            while u >= 0:
+                out[rows[u], cols[u]] = True
+                u = int(pred[u])
+    return out
+
+
 def _spine_walks(spine_mask, min_spur_px=3.0, smooth_iters=3):
     """One continuous open walk per 8-connected component of spine_mask, as
     Nx2 (row, col) float polylines through its pixel centres.
@@ -2587,6 +2658,7 @@ def _onion_skin_chains(region_mask, step_px, min_area_px, reverse_rings=False,
                 for cid in range(1, n_far + 1):
                     comp_d = np.where(far_lab == cid, win_dist, -1.0)
                     spine[np.unravel_index(np.argmax(comp_d), comp_d.shape)] = True
+        spine = _bridge_spine_gaps(spine, skel, spine_r)
         return [w + (r0, c0) for w in _spine_walks(spine)]
 
     while branches:
