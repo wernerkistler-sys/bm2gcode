@@ -448,6 +448,29 @@ check("a grazed rim is a zero-thickness solid with air below",
       list(dex_b.z[dex_b.offsets[i_b]:dex_b.offsets[i_b + 1]]) == [0.0, 0.0]
       and dex_b.n_invalid == 0)
 
+# Each closed shell faces out of the solid on its own: a body wound
+# inside-out beside a larger, correctly wound one, and a cavity whatever
+# its own winding.
+plate = _box(0.0, 20.0, 0.0, 20.0, 0.0, 1.0)
+block = _box(5.0, 15.0, 5.0, 15.0, 3.0, 5.0)
+cavity = _box(5.0, 15.0, 5.0, 15.0, 2.0, 6.0)[:, [0, 2, 1]]   # faces into the cavity
+outer = _box(0.0, 20.0, 0.0, 20.0, 0.0, 8.0)
+mid = 20 * 41 + 20                                             # (x, y) = (10, 10)
+
+
+def _column(d, i):
+    return list(d.z[d.offsets[i]:d.offsets[i + 1]])
+
+
+dex_f = generate_dexels(np.concatenate([plate, block[:, [0, 2, 1]]]), 41, 41)
+check("an inside-out body beside a larger shell floats above it",
+      dex_f.n_invalid == 0 and _column(dex_f, mid) == [5.0, 3.0, 1.0, 0.0])
+dex_h = generate_dexels(np.concatenate([outer, cavity]), 41, 41)
+dex_h2 = generate_dexels(np.concatenate([outer, cavity[:, [0, 2, 1]]]), 41, 41)
+check("a cavity is air inside the solid, whichever way its shell is wound",
+      dex_h.n_invalid == 0 and _column(dex_h, mid) == [8.0, 6.0, 2.0, 0.0]
+      and np.array_equal(dex_h2.offsets, dex_h.offsets) and np.allclose(dex_h2.z, dex_h.z))
+
 
 # --------------------------------------------------------------------------
 # composite_gaps: the STL layer's gaps land where the composite top is its own

@@ -251,6 +251,91 @@ class Dexels:
                               # range normalize_and_orient maps to [0, 1]
 
 
+def _shell_facing(triangles):
+    """Per-triangle factor (+1 or -1, int8) that makes each closed shell of
+    *triangles* face the solid's outside, or None unless the mesh is closed
+    and consistently wound (every edge shared by exactly two triangles,
+    once in each direction).
+
+    Shells are the sets of triangles connected through shared edges. A
+    shell's winding faces its own outside where its signed volume is
+    positive. A shell inside an odd number of other shells bounds a cavity,
+    so its triangles must face into the shell; any other shell bounds a
+    body and must face out of it. The shells are assumed not to intersect.
+    """
+    n = len(triangles)
+    if n == 0:
+        return None
+    verts = np.ascontiguousarray(triangles.reshape(-1, 3), np.float64) + 0.0  # -0.0 -> 0.0
+    _, vid = np.unique(verts.view(np.dtype((np.void, 24))).ravel(), return_inverse=True)
+    vid = vid.reshape(n, 3).astype(np.int64)
+    n_v = int(vid.max()) + 1
+    a = vid.ravel()
+    b = vid[:, [1, 2, 0]].ravel()
+    directed = a * n_v + b
+    if np.unique(directed).size != directed.size:
+        return None                          # an edge used twice the same way
+    undirected = np.minimum(a, b) * n_v + np.maximum(a, b)
+    order = np.argsort(undirected, kind='stable')
+    u_sorted = undirected[order]
+    if u_sorted.size % 2 or not (np.array_equal(u_sorted[0::2], u_sorted[1::2])
+                                 and np.all(u_sorted[2::2] != u_sorted[1:-1:2])):
+        return None                          # an edge not shared by exactly two
+    tri_of = np.arange(3 * n) // 3
+    pairs = tri_of[order].reshape(-1, 2)
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    adj = coo_matrix((np.ones(len(pairs), np.int8), (pairs[:, 0], pairs[:, 1])), shape=(n, n))
+    n_shells, shell = connected_components(adj, directed=False)
+
+    t = triangles.astype(np.float64)
+    vol6 = np.einsum('ij,ij->i', t[:, 0], np.cross(t[:, 1], t[:, 2]))
+    shell_vol = np.bincount(shell, vol6, minlength=n_shells)
+    lo = np.full((n_shells, 3), np.inf)
+    hi = np.full((n_shells, 3), -np.inf)
+    np.minimum.at(lo, shell, t.min(axis=1))
+    np.maximum.at(hi, shell, t.max(axis=1))
+    eps = 1e-9 * max(float(np.max(hi - lo)), 1e-9)
+
+    e1, e2 = t[:, 1, :2] - t[:, 0, :2], t[:, 2, :2] - t[:, 0, :2]
+    area_xy = np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0])
+    centroid = t.mean(axis=1)
+
+    def crossings_above(p, cand):
+        """How many triangles of *cand* a vertical ray up from p crosses."""
+        tc = t[cand]
+        x, y = tc[:, :, 0], tc[:, :, 1]
+        near = ((x.min(1) <= p[0]) & (x.max(1) >= p[0])
+                & (y.min(1) <= p[1]) & (y.max(1) >= p[1]))
+        tc, x, y = tc[near], x[near], y[near]
+        d = (y[:, 1] - y[:, 2]) * (x[:, 0] - x[:, 2]) + (x[:, 2] - x[:, 1]) * (y[:, 0] - y[:, 2])
+        ok = np.abs(d) > 1e-300
+        d = np.where(ok, d, 1.0)
+        w0 = ((y[:, 1] - y[:, 2]) * (p[0] - x[:, 2]) + (x[:, 2] - x[:, 1]) * (p[1] - y[:, 2])) / d
+        w1 = ((y[:, 2] - y[:, 0]) * (p[0] - x[:, 2]) + (x[:, 0] - x[:, 2]) * (p[1] - y[:, 2])) / d
+        w2 = 1.0 - w0 - w1
+        z = w0 * tc[:, 0, 2] + w1 * tc[:, 1, 2] + w2 * tc[:, 2, 2]
+        return int(np.count_nonzero(ok & (w0 >= 0) & (w1 >= 0) & (w2 >= 0) & (z > p[2] + eps)))
+
+    facing = np.ones(n_shells, np.int8)
+    for k in range(n_shells):
+        # Only a shell whose bounding box holds shell k's can enclose it.
+        holds = np.all(lo <= lo[k], axis=1) & np.all(hi >= hi[k], axis=1)
+        holds[k] = False
+        depth_odd = False
+        if holds.any():
+            cand = np.flatnonzero(holds[shell])
+            own = np.flatnonzero(shell == k)
+            probes = own[np.argsort(-area_xy[own])[:3]]
+            # A ray through another shell's edge or vertex may be counted
+            # twice or not at all: the majority of three probes decides.
+            odd = sum(crossings_above(centroid[i], cand) % 2 for i in probes)
+            depth_odd = 2 * odd > len(probes)
+        outward = shell_vol[k] >= 0.0
+        facing[k] = 1 if outward != depth_odd else -1
+    return facing[shell]
+
+
 def generate_dexels(triangles, width, height, merge_eps=None, pixel_xy=None):
     """Rasterize triangles into Dexels on the same pixel grid as
     generate_heightmap with the same *pixel_xy* (by default pixel cells
@@ -258,8 +343,11 @@ def generate_dexels(triangles, width, height, merge_eps=None, pixel_xy=None):
 
     A triangle facing up is where a downward ray enters the solid, one
     facing down is where it leaves; facing comes from the triangle's
-    winding, flipped globally if most columns would otherwise start by
-    leaving the solid (a mesh wound inside-out). Hits within *merge_eps* of
+    winding. In a closed, consistently wound mesh each shell is turned to
+    face out of the solid on its own (_shell_facing), so a shell wound
+    inside-out beside correctly wound ones still reads right; otherwise the
+    whole mesh is flipped if most columns would start by leaving the solid
+    (a mesh wound inside-out). Hits within *merge_eps* of
     each other are merged when they face the same way (a shared edge hit
     by both neighbours) and cancelled when they face opposite ways (the ray
     grazing a fold).
@@ -271,9 +359,12 @@ def generate_dexels(triangles, width, height, merge_eps=None, pixel_xy=None):
     if merge_eps is None:
         merge_eps = max(z_max - z_min, 1e-9) * 1e-7
     PX, PY, flip = _project(triangles, width, height, pixel_xy)
+    shell_facing = _shell_facing(triangles)
+    tri_facing = (shell_facing if shell_facing is not None
+                  else np.ones(len(triangles), np.int8))
 
     pix_parts, z_parts, sgn_parts = [], [], []
-    for tri, px, py in zip(triangles, PX, PY):
+    for tri, px, py, facing in zip(triangles, PX, PY, tri_facing):
 
         ix0 = max(0,         int(np.floor(px.min())))
         ix1 = min(width - 1, int(np.ceil( px.max())))
@@ -307,8 +398,10 @@ def generate_dexels(triangles, width, height, merge_eps=None, pixel_xy=None):
         pix_parts.append(pix)
         z_parts.append(z_vals[inside])
         # denom has the sign of the triangle's winding in pixel space: that
-        # of its normal's Z component, reversed by a mirroring map.
-        sgn_parts.append(np.full(pix.size, 1 if (denom > 0) != flip else -1, np.int8))
+        # of its normal's Z component, reversed by a mirroring map, and by
+        # its shell's facing.
+        sgn_parts.append(np.full(pix.size, (1 if (denom > 0) != flip else -1) * facing,
+                                 np.int8))
 
     n_px = width * height
     top = np.full(n_px, -np.inf)
@@ -353,7 +446,8 @@ def generate_dexels(triangles, width, height, merge_eps=None, pixel_xy=None):
 
     # Inside-out mesh: most columns would start by leaving the solid.
     first = rank == 0
-    if np.count_nonzero(sgn[first] < 0) > np.count_nonzero(sgn[first] > 0):
+    if (shell_facing is None
+            and np.count_nonzero(sgn[first] < 0) > np.count_nonzero(sgn[first] > 0)):
         sgn = -sgn
 
     if graze_pix.size:
