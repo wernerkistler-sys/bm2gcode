@@ -130,7 +130,7 @@ DEFAULTS = {
     "layer_max_depth_pct": "100.0",
     "layer_visible":      "1",
     "layer_mirror":       "None",     # see LAYER_MIRRORS
-    # Background depth for canvas area no source covers (Canvas tab field)
+    # Background depth for canvas area no source covers (Canvas section field)
     "canvas_background_depth_pct": "0.0",
     # Per-step defaults (prefix-free; used for every new step tab)
     "step_profile":      "End Mill",

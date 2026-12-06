@@ -34,8 +34,8 @@ python bm2gcode.py
 ## Quick Start
 
 1. **File → Open Source…** (Ctrl+O) — load a grayscale image or an STL mesh; the file's extension decides which. This creates the canvas's base source and, for an image, sizes the canvas to it; for an STL, an orientation dialog lets you populate the canvas's physical size from the mesh's bounding box.
-2. Review the **Canvas** tab — physical width/height, precision, max cut depth, and other canvas-wide settings (see [Canvas](#canvas) below).
-3. Optionally add more sources with **Add Source** (on the Canvas tab, or on any source's own tab) and arrange them with each source's Offset, Rotation, Scale, and Blend mode (see [Sources](#sources) below).
+2. Review the **Canvas** section — physical width/height, precision, max cut depth, and other canvas-wide settings (see [Canvas](#canvas) below).
+3. Optionally add more sources with **Add Source** (on any source's own tab) and arrange them with each source's Offset, Rotation, Scale, and Blend mode (see [Sources](#sources) below).
 4. Configure one or more **steps** — choose algorithm, tool, region targeting, and which sources it should see for each.
 5. **Steps → Compute All Steps** (F6) — generate toolpaths.
 6. Use the **View** menu (hotkeys 0–9) to inspect the 3D path, simulated result, residual depth, processing mask, etc.
@@ -49,7 +49,7 @@ Save your work at any time with **File → Save Project** (Ctrl+S), which writes
 
 ### Canvas
 
-The Canvas tab is the notebook's permanent first tab, above the source tabs. Its settings are canvas-wide — shared by every source and every step, not tied to any one of them.
+The Canvas section is the sidebar's first foldable section, above the Sources section. Its settings are canvas-wide — shared by every source and every step, not tied to any one of them.
 
 | Parameter | Description |
 |---|---|
@@ -65,13 +65,13 @@ The Canvas tab is the notebook's permanent first tab, above the source tabs. Its
 | z=0 colour | Which pixel colour represents the uncut surface. "white": white = surface (z = 0), black = deepest cut. "black": the reverse. |
 | G-code origin | Which corner — or the center — of the work area corresponds to X0 Y0 in the G-code output. Toolpaths run through pixel centres, so a corner origin is the centre of that corner's pixel: half a pixel (0.5 / px per mm) in from both stock edges, which is where to zero the machine, not on the stock's corner itself. Center is the stock's exact centre. |
 
-The **Add Source** button at the bottom of the Canvas tab adds a new source at the bottom of the stack (or establishes the base source if the canvas is empty) — see [Sources](#sources).
+While the canvas has no source, the Sources section shows an **Add Source** button in place of its notebook, which establishes the base source — see [Sources](#sources).
 
 ---
 
 ### Sources
 
-Each source — an opened image or imported STL — gets its own tab in the notebook, labeled with its stack position and name (e.g. `1: photo.png`, `2: logo.stl`), in stack order from bottom to top. A source's tab holds its compositing properties:
+Each source — an opened image or imported STL — gets its own tab in the Sources section's notebook, labeled with its stack position and name (e.g. `1: photo.png`, `2: logo.stl`), in stack order from bottom to top. A source's tab holds its compositing properties:
 
 | Parameter | Description |
 |---|---|
@@ -453,13 +453,13 @@ New Project, Open Project…, and Exit all check for unsaved changes first: if t
 |---|---|
 | Flip | Presets the three rotations below for turning the mesh over across one of the stock flip axes of the [Registration Holes](#step--operation--registration-holes) step, for importing the back side of a two-sided job: **None** (0°, 0°, 0°), **Vertical axis** (180° around Y), **Horizontal axis** (180° around X), **Diagonal (+45°)** (180° around X, then 90° around Z) or **Diagonal (−45°)** (180° around X, then 270° around Z). Choose the same axis as the Registration Holes step's Flip axis; for a Diagonal, the direction that step uses (+45° through a Bottom-Left/Top-Right origin, −45° through Top-Left/Bottom-Right). The preset shown follows the rotations: it reads **Custom** when they match none of the presets, and choosing Custom leaves them unchanged. |
 | Rotate around X / Y / Z axis | Rotates the mesh by 0°, 90°, 180°, or 270° around each axis before rasterizing, applied in X → Y → Z order. A 90°/270° rotation around X or Y turns a *side* of the mesh into the top-down view, so a side profile can become the depth map, not just the mesh's native top or bottom face. |
-| Set width/height/max depth from mesh bounding box | Shown only when this STL is establishing the canvas's base source. When checked (the default), populates the Canvas tab's Width, Height, and Max cut depth from the rotated mesh's bounding box, assumed to be in millimeters — the common STL convention — and locks the aspect ratio. A live preview shows the resulting physical size as the rotation changes. |
+| Set width/height/max depth from mesh bounding box | Shown only when this STL is establishing the canvas's base source. When checked (the default), populates the Canvas section's Width, Height, and Max cut depth from the rotated mesh's bounding box, assumed to be in millimeters — the common STL convention — and locks the aspect ratio. A live preview shows the resulting physical size as the rotation changes. |
 
 No resolution is chosen in this dialog. The mesh's footprint follows from its bounding box in mm and the source's own Scale, which defaults to reproducing the mesh's true physical size; the mesh keeps its exact proportions there.
 
 **STL sources are rasterized on the canvas grid.** An STL source carries two rasters. The first, rasterized on import at the canvas's current effective resolution, tiles the mesh's bounding box and serves only as the live preview while you edit the source's Offset, Rotation, Scale or Mirror: it is stretched onto the canvas with interpolation, which is fast but invents in-between heights wherever the surface jumps, and leaves the pixels along the outline only partly covered. Its pixel count has no effect on what is carved. The second is the mesh rasterized directly on the canvas grid at the source's current placement, so that every canvas pixel is one exact sample of the mesh, covered or not. It is built once a source is added, replaced or loaded, or the canvas changes, and again at **Compute Step** / **Compute All Steps** if the placement was edited since; every step is computed against it. It is kept until the placement, the canvas or the mesh changes, and isn't saved with the project.
 
-Adding an STL as an additional source (via a source tab's or the Canvas tab's **Add Source** button, rather than as the very first/base source) shows the same dialog without the Physical Size section, since a non-base source must never resize the canvas.
+Adding an STL as an additional source (via a source tab's **Add Source** button, rather than as the very first/base source) shows the same dialog without the Physical Size section, since a non-base source must never resize the canvas.
 
 **File → Save Project** after an STL import stores the STL file's path together with its chosen rotation, instead of a bitmap reference. Reopening the project re-parses the STL and rasterizes it again with the same rotation and placement, so the result is reproduced exactly. If a source's file has since been moved or deleted, the project still loads with every other source and setting intact, and a warning explains that it must be re-added manually via **Open Source…** or a source tab's **Add Source** button.
 
@@ -608,7 +608,7 @@ This section describes how each algorithm works internally — the pipeline stag
 
 **Depth map.** Each source is converted to a float32 grayscale array and resampled onto the canvas's pixel grid according to its Offset, Rotation, and Scale. The visible sources for a given step (see [Per-step source visibility](#per-step-source-visibility)) are then composited bottom-to-top — using each source's Blend mode, Opacity, and Depth range remap — into a single depth map for that step, where each pixel value is the desired cut depth as a fraction of Max cut depth (0 = surface, 1 = full depth). The z=0 colour setting controls overall polarity; canvas pixels not covered by any source get the Background depth.
 
-**Canvas resolution.** The canvas's pixel grid density is chosen automatically between the Min. px/mm floor and the Max Megapixels ceiling (Canvas tab): with no image source present it's exactly the floor; with one or more image sources present, it's the finest of their own native px/mm (each image's native pixel count relative to the physical footprint its Scale gives it), still bounded by the floor and ceiling. It is re-evaluated whenever the depth map is rebuilt, including while an image source's Scale is edited. STL sources don't influence it: each is rasterized on whatever grid the canvas has (see [Import STL](#import-stl)).
+**Canvas resolution.** The canvas's pixel grid density is chosen automatically between the Min. px/mm floor and the Max Megapixels ceiling (Canvas section): with no image source present it's exactly the floor; with one or more image sources present, it's the finest of their own native px/mm (each image's native pixel count relative to the physical footprint its Scale gives it), still bounded by the floor and ceiling. It is re-evaluated whenever the depth map is rebuilt, including while an image source's Scale is edited. STL sources don't influence it: each is rasterized on whatever grid the canvas has (see [Import STL](#import-stl)).
 
 **Tool accessibility (morphological opening).** Before path planning, bm2gcode computes where the tool can physically reach. Grey-erosion of the depth map with a tool-shaped kernel gives the maximum depth achievable with the tool centred at each pixel. A subsequent grey-dilation recovers the reachable depth at each material point — because the tool can be centred nearby rather than directly above. Together these form a morphological opening and are the basis for all gating modes. The kernel shape depends on the tool profile:
 

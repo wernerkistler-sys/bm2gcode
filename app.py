@@ -486,7 +486,7 @@ class GCodeGeneratorApp:
 
     def _build_sidebar(self, p):
 
-        # ── 0. Canvas + Sources (dynamic notebook) ─────────────────────
+        # ── 0. Canvas settings, and Sources (dynamic notebook) ─────────
         self._build_layers_notebook(p)
 
         # ── 1. Tool path steps (dynamic notebook) ──────────────────────
@@ -520,8 +520,8 @@ class GCodeGeneratorApp:
     def _collapsible_section(self, p, key, title):
         """A frame whose header row -- a chevron, the title and a rule out
         to the edge -- hides and shows the rest of its content when
-        clicked, like a tree node; the sidebar's two notebooks sit in these
-        so either can be folded away for room. Returns (frame, body)."""
+        clicked, like a tree node; the sidebar's sections sit in these so
+        any of them can be folded away for room. Returns (frame, body)."""
         frame = ttk.Frame(p)
         header = ttk.Frame(frame, cursor="hand2")
         header.pack(fill=tk.X, pady=(0, 4))
@@ -558,43 +558,57 @@ class GCodeGeneratorApp:
             self._set_section_collapsed(key, False)
 
     # ------------------------------------------------------------------ #
-    #  Canvas + Sources notebook
+    #  Canvas and Sources sections
     # ------------------------------------------------------------------ #
     def _build_layers_notebook(self, p):
-        """One ttk.Notebook mirroring the Steps notebook's pattern: tab 0 is
-        the permanent Canvas tab (physical size / precision / etc, never
-        closed or reordered), tabs 1..N are one per imported source
-        (self.layers), index-aligned, in stack order (bottom-of-stack first,
-        same order as self.layers -- no reversal, no separate list widget)."""
-        section, body = self._collapsible_section(p, 'layers', "Canvas & Sources")
+        """Two foldable sections: Canvas, whose canvas-wide settings sit in
+        a bordered group, and Sources, one ttk.Notebook mirroring the Steps
+        notebook's pattern with one tab per imported source (self.layers),
+        index-aligned, in stack order (bottom-of-stack first, same order as
+        self.layers -- no reversal, no separate list widget). While there
+        is no source, the Sources section shows an Add Source group in
+        place of the notebook."""
+        section, body = self._collapsible_section(p, 'canvas', "Canvas")
+        section.pack(fill=tk.X, pady=(0, 8))
+        self._build_canvas_tab(body)
+
+        section, body = self._collapsible_section(p, 'layers', "Sources")
         section.pack(fill=tk.X, pady=(0, 8))
         self._layers_nb = ttk.Notebook(body)
-        self._layers_nb.pack(fill=tk.X)
         self._layer_tabs = []   # list of dicts, index-aligned with self.layers
-        self._build_canvas_tab()
+        self._no_sources_group = ttk.LabelFrame(
+            body, style="Group.TLabelframe", padding=(8, 6))
+        self._no_sources_group.configure(
+            labelwidget=ttk.Frame(self._no_sources_group, width=1, height=1))
+        ttk.Label(self._no_sources_group, text="No sources yet",
+                  style="Muted.TLabel").pack(anchor=tk.W, pady=(0, 6))
+        ttk.Button(self._no_sources_group, text="Add Source",
+                   command=self._add_source_at_canvas).pack(fill=tk.X)
+        self._show_layers_nb(False)
         # ttk.Notebook sizes itself to the tallest pane it has ever held, not
         # the one currently showing (Tk always reports the max reqheight
-        # across every managed tab) -- so the Canvas tab, whose button row is
-        # shorter than a Source tab's Duplicate/Add Source/Remove row, would
-        # otherwise carry a dead strip at the bottom the moment any Source
-        # tab exists, and the whole notebook (and everything packed below it)
-        # would briefly resize whenever _refresh_layer_tabs() tears down and
+        # across every managed tab) -- so the notebook (and everything packed
+        # below it) would carry dead space after a taller tab, and would
+        # briefly resize whenever _refresh_layer_tabs() tears down and
         # rebuilds every Source tab. Pin -height explicitly to whichever tab
         # is actually selected so the notebook always matches just that
         # tab's content.
         self._layers_nb.bind("<<NotebookTabChanged>>", self._on_layers_tab_changed)
-        self._on_layers_tab_changed()
 
-    def _build_canvas_tab(self):
-        tab = ttk.Frame(self._layers_nb, padding=(8, 6))
-        self._layers_nb.add(tab, text="Canvas")
+    def _show_layers_nb(self, show):
+        """Shows the Sources notebook, or the Add Source group that stands
+        in for it while there is no source."""
+        if show:
+            self._no_sources_group.pack_forget()
+            self._layers_nb.pack(fill=tk.X)
+        else:
+            self._layers_nb.pack_forget()
+            self._no_sources_group.pack(fill=tk.X)
 
-        # Claim bottom space before content so the button stays pinned to
-        # the bottom, mirroring _make_layer_tab's Source tabs.
-        bf = ttk.Frame(tab)
-        bf.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
-        ttk.Button(bf, text="Add Source",
-                   command=self._add_source_at_canvas).pack(fill=tk.X)
+    def _build_canvas_tab(self, body):
+        tab = ttk.LabelFrame(body, style="Group.TLabelframe", padding=(8, 6))
+        tab.configure(labelwidget=ttk.Frame(tab, width=1, height=1))
+        tab.pack(fill=tk.X)
 
         self.width_mm  = LabeledEntry(tab, "Width",  "mm", DEFAULTS["width_mm"],
                                       minval=1.0, maxval=20000.0, increment=1.0)
@@ -1128,9 +1142,8 @@ class GCodeGeneratorApp:
         if self._layer_tabs:
             try:
                 current = self._layers_nb.index("current")
-                if current > 0:   # 0 is the Canvas tab
-                    selected_layer = self._layer_tabs[current - 1]['layer']
-            except tk.TclError:
+                selected_layer = self._layer_tabs[current]['layer']
+            except (tk.TclError, IndexError):
                 pass
 
         for entry in self._layer_tabs:
@@ -1141,12 +1154,13 @@ class GCodeGeneratorApp:
         self._renumber_layer_tabs()
         self._update_layer_remove_buttons()
 
-        if selected_layer is not None:
+        self._show_layers_nb(bool(self._layer_tabs))
+        if selected_layer is not None and selected_layer in self.layers:
             self._select_layer_tab(selected_layer)
         # Forgetting the previously-selected Source tab above can make Tk
-        # briefly reselect the Canvas tab before it's set back above; make
-        # sure the notebook's pinned height reflects whichever tab actually
-        # ends up selected, not a stale mid-rebuild snapshot.
+        # briefly select another tab before it's set back above; make sure
+        # the notebook's pinned height reflects whichever tab actually ends
+        # up selected, not a stale mid-rebuild snapshot.
         self._on_layers_tab_changed()
 
     def _remove_layer_tab(self, entry):
@@ -2683,10 +2697,9 @@ class GCodeGeneratorApp:
             self._select_layer_tab(self.layers[0])
 
     def _add_source_at_canvas(self):
-        """Canvas tab's 'Add Source' button: establishes the base source
-        when none exists yet (same as File -> Open Source...), otherwise
-        inserts the new source at the bottom of the stack -- the one
-        stack position no per-tab 'Add Source' button can reach."""
+        """The empty Sources section's 'Add Source' button: establishes the
+        base source (same as File -> Open Source...), inserting it at the
+        bottom of the stack."""
         path = filedialog.askopenfilename(title="Add Source",
                                           filetypes=self._SOURCE_FILETYPES)
         if not path:
@@ -3421,7 +3434,7 @@ class GCodeGeneratorApp:
             return
         if self._material_id is None or self.tool_library.find_material(self._material_id) is None:
             messagebox.showwarning("Tool Library",
-                                   "Choose a library material on the Canvas tab first.")
+                                   "Choose a library material in the Canvas section first.")
             return
         family = ALGORITHM_FAMILY[step['algorithm_var'].get()]
         values = self._step_tool_values(step)
