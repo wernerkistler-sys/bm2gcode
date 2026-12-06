@@ -19,7 +19,8 @@ from algorithms import (_onion_skin_chains, _ring_chain_to_points,
                         _nearest_ring_vertex, _ring_arc_between,
                         _order_locked_raster_pass, _order_zigzag_pass,
                         _order_free_region_pass, prune_air_segments,
-                        compute_air_free_depth, _retract_breakeven_mm, _build_kernel,
+                        compute_air_free_depth, tolerate_path_offsets,
+                        _retract_breakeven_mm, _build_kernel,
                         simulate_toolpath_result, compute_raster_toolpath,
                         registration_flip_axis, registration_hole_centers,
                         registration_auto_spacing, bore_hole_segments,
@@ -1261,6 +1262,37 @@ check("parent ids are remapped one per output segment", len(ids) == len(out))
 check("each split segment's pieces keep their source id, in order",
       ids == ["a", "a", "b", "c", "c"])
 
+# tolerate_path_offsets: material that a pixel's offset of the previous
+# path leaves between it and a path retracing it is air -- a one-pixel strip
+# along a wall, or the slope times a pixel on sloped ground. Anything more
+# than a pixel away still cuts.
+free_wall = np.zeros((AIR_H, AIR_W), dtype=np.float32)
+free_wall[:, :39] = 1.0                             # cleared up to column 38
+wall_line = [(39 / AIR_PX, 2.0, -0.9 * AIR_MD), (39 / AIR_PX, 18.0, -0.9 * AIR_MD)]
+out, _, _ = _air_prune([wall_line], free_wall.copy())
+check("a pass one pixel beside a cleared wall cuts material in the exact test", len(out) == 1)
+tol_wall = tolerate_path_offsets(free_wall)
+out, _, _ = _air_prune([wall_line], tol_wall)
+check("with the offset tolerance the same pass is air", out == [])
+check("the offset tolerance reaches only one pixel into the wall",
+      float(tol_wall[:, 40:].max()) == 0.0)
+wall_line2 = [(40 / AIR_PX, 2.0, -0.9 * AIR_MD), (40 / AIR_PX, 18.0, -0.9 * AIR_MD)]
+out, _, _ = _air_prune([wall_line2], tol_wall)
+check("a pass two pixels beside the wall still cuts", len(out) == 1)
+
+slope = 0.01                                        # 2.5 grey levels per pixel
+free_ramp = np.minimum(np.arange(AIR_W, dtype=np.float32)[None, :] * slope, 1.0).repeat(AIR_H, 0)
+tol_ramp = tolerate_path_offsets(free_ramp)
+check("the offset tolerance never makes free shallower", bool(np.all(tol_ramp >= free_ramp)))
+c = 8
+for over_px, expect_kept in ((0.9, False), (1.5, True)):
+    z = -(float(free_ramp[0, c]) + over_px * slope) * AIR_MD
+    ramp_line = [(c / AIR_PX, 2.0, z), (c / AIR_PX, 18.0, z)]
+    out, _, _ = _air_prune([ramp_line], tol_ramp)
+    check(f"a pass {over_px} px of slope below the cleared surface "
+          + ("still cuts" if expect_kept else "counts as air"),
+          (len(out) == 1) == expect_kept)
+
 # Invariant: removing the air never leaves material that the unpruned path
 # would have cut -- compared via the same swept-volume simulation used for
 # every step's result map, allowing one pixel of rim jitter (the pieces are
@@ -1291,6 +1323,16 @@ for trial, tool in enumerate([Tool(profile="Ball", diameter_mm=3.0),
     worst = max(worst, float((r_off - maximum_filter(r_on, size=3)).max()))
 check("pruned paths remove the same material as unpruned ones (random segments, "
       "Ball/End Mill/V-Bit)", worst <= AIR_TOL)
+
+
+# simulate_toolpath_result paints every segment's last point too: a line
+# running down to the canvas edge counts as cut to its full end depth there.
+_end_k, _end_fp = _build_kernel(Tool(profile="End Mill", diameter_mm=1.0), AIR_PX, AIR_MD)
+_end_res = simulate_toolpath_result(
+    ToolPath(segments=[[(0.0, 10.0, 0.0), ((AIR_W - 1) / AIR_PX, 10.0, -AIR_MD)]]),
+    (AIR_H, AIR_W), AIR_PX, AIR_PX, 0.0, 0.0, AIR_MD, _end_k, _end_fp)
+check("a segment's last point is cut to its own depth",
+      abs(float(_end_res[AIR_H - 1 - 40, AIR_W - 1]) - 1.0) < 1e-6)
 
 
 print("avoid_air in compute_raster_toolpath")

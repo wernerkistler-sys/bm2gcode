@@ -1,4 +1,5 @@
 import dataclasses
+import itertools
 import numpy as np
 from tool import Tool
 from toolpath import ToolPath
@@ -394,13 +395,21 @@ def simulate_toolpath_result(toolpath, shape, px_per_mm_x, px_per_mm_y, ox, oy,
     sample's depth into a pixel-space array, then grey-dilates with the tool
     geometry kernel to produce the cumulative material-removal map (float32,
     values in [0, 1] normalised depth units). Samples are painted chunk by
-    chunk as ToolPath.iter_resampled produces them.
+    chunk as ToolPath.iter_resampled produces them, followed by every
+    segment's last point, which iter_resampled stops short of: a segment
+    ending at its deepest point (a raster line running down to the canvas
+    edge) would otherwise count as cut only to the depth half a sample
+    spacing before its end.
     """
     from grey_morphology import grey_dilation as _grey_dilation
     H, W = shape
     px_per_mm = (px_per_mm_x * px_per_mm_y) ** 0.5
     achieved = np.zeros((H, W), dtype=np.float32)
-    for pts in toolpath.iter_resampled(resample_spacing_px / px_per_mm):
+    ends = [seg[-1] for seg in toolpath.segments if len(seg) > 1]
+    chunks = toolpath.iter_resampled(resample_spacing_px / px_per_mm)
+    if ends:
+        chunks = itertools.chain(chunks, [np.asarray(ends, dtype=np.float64)])
+    for pts in chunks:
         xs, ys, zs = pts[:, 0], pts[:, 1], pts[:, 2]
         cs     = (xs + ox) * px_per_mm_x
         rs     = (H - 1) - (ys + oy) * px_per_mm_y
@@ -602,6 +611,25 @@ def compute_air_free_depth(previous_result, kernel, footprint, shape,
                         structure=-kernel.astype(np.float64)).astype(np.float32, copy=False)
 
 
+def tolerate_path_offsets(free):
+    """Return free (compute_air_free_depth) with one pixel of lateral
+    tolerance: a centre counts as in air at a depth if the tool is in air
+    there at the centre itself or at one of its 8 neighbours (a 3x3 maximum
+    filter).
+
+    The previous step's result map is simulated from its simplified path,
+    which lies up to a pixel off the ideal path, and every sample is rounded
+    to a pixel. A path retracing it therefore finds 'material' up to a pixel
+    thick horizontally between the two: as tall as the wall along a wall,
+    and the slope times a pixel on sloped ground, so passes that cut nothing
+    but that offset would be kept. The result is never shallower than free,
+    so it can only leave material, never add cutting, and the material it
+    ignores is never more than about a pixel thick horizontally.
+    """
+    from scipy.ndimage import maximum_filter
+    return maximum_filter(free, size=3)
+
+
 def _retract_breakeven_mm(feed_rate, feed_rapid, z_safe, depth_mm):
     """Return the feed length (mm) whose cutting time equals the extra
     retract + plunge a split introduces at depth_mm: an air run shorter than
@@ -615,7 +643,7 @@ def _prune_air_passes(pass_list, previous_result, kernel, footprint, shape,
                       previous_alpha=None):
     """Apply prune_air_segments to every pass of a make_multipass pass list,
     against compute_air_free_depth(previous_result, kernel, footprint, shape)
-    (optionally previous_alpha) and the retract/plunge breakeven for
+    (optionally previous_alpha), relaxed by tolerate_path_offsets, and the retract/plunge breakeven for
     feed_rate/feed_rapid/z_safe.
 
     parent_ids, if given, holds one id per segment of every non-empty pass
@@ -625,8 +653,9 @@ def _prune_air_passes(pass_list, previous_result, kernel, footprint, shape,
     per segment of pruned pass pi, or is None when parent_ids is None;
     air_mm is the total feed length removed across all passes.
     """
-    free = compute_air_free_depth(previous_result, kernel, footprint, shape,
-                                  previous_alpha=previous_alpha)
+    free = tolerate_path_offsets(
+        compute_air_free_depth(previous_result, kernel, footprint, shape,
+                               previous_alpha=previous_alpha))
 
     def breakeven(depth_mm):
         return _retract_breakeven_mm(feed_rate, feed_rapid, z_safe, depth_mm)
@@ -4556,13 +4585,8 @@ def compute_level_clearing_toolpath(depth_map, n_grey_levels, tool,
     # ── Stage 4 · Per-level infill + air pruning (40–60 %) ────────────────
     free = None
     if avoid_air:
-        # A position within one pixel of an air position counts as air: the
-        # earlier step's path was simplified by up to a pixel (RDP), so a
-        # level retracing one of its levels would otherwise keep slivers
-        # along every steep wall.
-        from scipy.ndimage import maximum_filter
-        free = maximum_filter(
-            compute_air_free_depth(previous_result, kernel, footprint, (H, W)), size=3)
+        free = tolerate_path_offsets(
+            compute_air_free_depth(previous_result, kernel, footprint, (H, W)))
 
         def breakeven(depth_mm):
             return _retract_breakeven_mm(feed_rate, feed_rapid, z_safe, depth_mm)
@@ -6446,8 +6470,9 @@ def compute_contour_toolpath(
     air_pruned_mm = 0.0
     if avoid_air:
         progress(52, "Removing air-cutting portions of each Z-level…")
-        free = compute_air_free_depth(previous_result, kernel_contour,
-                                      footprint_contour, (H, W))
+        free = tolerate_path_offsets(
+            compute_air_free_depth(previous_result, kernel_contour,
+                                   footprint_contour, (H, W)))
         all_z_contours, air_pruned_mm = _prune_air_contours(
             all_z_contours, free, 1.0 / (n_grey_levels - 1), px_per_mm, max_depth,
             lambda depth_mm: _retract_breakeven_mm(feed_rate, feed_rapid, z_safe, depth_mm))
