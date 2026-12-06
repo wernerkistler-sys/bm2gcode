@@ -7,12 +7,14 @@ import datetime
 import hashlib
 import itertools
 import json
+import math
 import os
 import matplotlib.colors as mcolors
 import matplotlib.image as mpimg
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-from matplotlib.patches import Rectangle
+from matplotlib.path import Path as MplPath
+from matplotlib.transforms import Affine2D
 import numpy as np
 import threading
 import weakref
@@ -197,8 +199,10 @@ class GCodeGeneratorApp:
         self._displayed_array = None
         # What the 2D view draws (see _refresh_view_raster): the full-size
         # arrays and how to colour them, the AxesImages they're drawn into,
-        # the raster window last drawn, and the pending refresh.
+        # the canvas's full extent, the raster window last drawn, and the
+        # pending refresh.
         self._view_src = None
+        self._view_full = None
         self._view_images = ()
         self._view_drawn = None
         self._view_refresh_id = None
@@ -2345,7 +2349,7 @@ class GCodeGeneratorApp:
 
         # The 2D view's raster follows the axes' size in screen pixels.
         self.mpl_canvas.mpl_connect("resize_event",
-                                    lambda event: self._schedule_view_refresh())
+                                    lambda event: self._on_view_resize())
 
         # ── Zoom (scroll wheel) and pan (middle-button drag) ──────────
         self.mpl_canvas.mpl_connect("scroll_event",         self._on_scroll)
@@ -6076,6 +6080,7 @@ class GCodeGeneratorApp:
     # ------------------------------------------------------------------ #
     def _render(self):
         self._view_src = None
+        self._view_full = None
         self._view_images = ()
         self._view_drawn = None
         if self.current_image is None:
@@ -6402,9 +6407,6 @@ class GCodeGeneratorApp:
         shading = (self._shading_params(img, mode, step_idx)
                    if self.show_shading_var.get() else None)
 
-        saved_xlim = self._view_xlim
-        saved_ylim = self._view_ylim
-
         self._displayed_array = img
         self.ax.cla()
         self.ax.set_visible(True)
@@ -6429,10 +6431,7 @@ class GCodeGeneratorApp:
             self.ax.set_title(title, color="white", fontsize=10, pad=6)
         self.fig.tight_layout()
 
-        if saved_xlim is not None and saved_ylim is not None:
-            self.ax.set_xlim(saved_xlim)
-            self.ax.set_ylim(saved_ylim)
-
+        self._fit_view_limits()
         self._refresh_view_raster(draw=False)
         self.mpl_canvas.draw()
 
@@ -6446,27 +6445,64 @@ class GCodeGeneratorApp:
         the images at screen resolution."""
         H, W = img.shape[:2]
         full = (-0.5, W - 0.5, H - 0.5, -0.5)
-        canvas_clip = Rectangle((-0.5, -0.5), W, H, transform=self.ax.transData,
-                                facecolor="none", edgecolor="none")
+        # A clip path rather than a Rectangle patch: set_clip_path turns a
+        # Rectangle into the artist's clip box, replacing the axes box the
+        # images are clipped to, and a zoomed-in raster would then spill
+        # past the axes where the toolpath overlays (clipped to the axes)
+        # stop.
+        canvas_clip = MplPath.unit_rectangle().transformed(
+            Affine2D().scale(W, H).translate(-0.5, -0.5))
         placeholder = (np.zeros((1, 1, 3), np.float32) if shading is not None
                        else np.zeros((1, 1), np.float32))
-        base = self.ax.imshow(placeholder, interpolation="none", aspect="equal",
+        base = self.ax.imshow(placeholder, interpolation="none", aspect="auto",
                               cmap=cmap, vmin=vmin, vmax=vmax, extent=full)
         images = [base]
         if overhangs is not None:
             images.append(self.ax.imshow(np.zeros((1, 1, 4), np.float32),
-                                         interpolation="none", aspect="equal",
+                                         interpolation="none", aspect="auto",
                                          extent=full))
         for im in images:
-            im.set_clip_path(canvas_clip)
+            im.set_clip_path(canvas_clip, self.ax.transData)
         # Setting each refresh's extent must leave the limits alone.
         self.ax.set_xlim(full[0], full[1])
         self.ax.set_ylim(full[2], full[3])
         self.ax.set_autoscale_on(False)
+        self._view_full = full
         self._view_src = {'img': img, 'cmap': cmap, 'vmin': vmin, 'vmax': vmax,
                           'alpha': alpha, 'shading': shading, 'overhangs': overhangs}
         self._view_images = tuple(images)
         self._view_drawn = None
+
+    def _fit_view_limits(self):
+        """Set the 2D axes' limits to the requested view (the saved zoom and
+        pan, else the whole canvas) widened about its centre to the axes
+        box's proportions, so canvas pixels stay square and the view fills
+        the whole plot area. The axes keep aspect "auto": the box never
+        shrinks to the canvas's proportions."""
+        full = self._view_full
+        if full is None or getattr(self.ax, 'name', '') == '3d':
+            return
+        xlim = self._view_xlim if self._view_xlim is not None else full[:2]
+        ylim = self._view_ylim if self._view_ylim is not None else full[2:]
+        box = self.ax.get_window_extent()
+        span_x, span_y = xlim[1] - xlim[0], ylim[1] - ylim[0]
+        if box.width > 0 and box.height > 0 and span_x and span_y:
+            # Data units per display pixel along each axis; the larger wins.
+            per_px = max(abs(span_x) / box.width, abs(span_y) / box.height)
+            span_x = math.copysign(per_px * box.width, span_x)
+            span_y = math.copysign(per_px * box.height, span_y)
+        cx, cy = (xlim[0] + xlim[1]) / 2, (ylim[0] + ylim[1]) / 2
+        self.ax.set_xlim(cx - span_x / 2, cx + span_x / 2)
+        self.ax.set_ylim(cy - span_y / 2, cy + span_y / 2)
+
+    def _on_view_resize(self):
+        """The 2D view's axes changed size: fit the limits to the new box
+        and redraw the raster for it."""
+        if self._view_src is None or getattr(self.ax, 'name', '') == '3d':
+            return
+        self._fit_view_limits()
+        self.mpl_canvas.draw_idle()
+        self._schedule_view_refresh()
 
     def _schedule_view_refresh(self):
         """Refresh the 2D view's raster once zooming, panning or resizing
