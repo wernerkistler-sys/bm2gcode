@@ -1241,8 +1241,10 @@ class GCodeGeneratorApp:
 
         self._build_step_widgets(tab, step)
 
+        # Every setting a project file stores for a step, dress-ups and
+        # source visibility included.
         if src is not None:
-            self._copy_step_settings(src, step)
+            self._apply_step_dict(step, self._step_to_dict(src))
 
         # Renumber tabs that shifted due to the insertion.
         self._relabel_step_tabs()
@@ -1280,54 +1282,10 @@ class GCodeGeneratorApp:
         self._steps_nb.select(tab)
 
     def _duplicate_step(self):
-        """Append a copy of the currently selected step after the last step:
-        every setting a project file stores for it, dress-ups and source
-        visibility included. The copy starts uncomputed."""
-        src = self._current_step()
-        if src is None:
-            return
-        settings = self._step_to_dict(src)
-        self._add_step(at_end=True)
-        self._apply_step_dict(self.steps[-1], settings)
-        self._refresh_step_infos()
-
-    def _copy_step_settings(self, src, dst):
-        """Copy all user-editable settings from src step dict to dst step dict."""
-        dst['algorithm_var'].set(src['algorithm_var'].get())
-        self._set_step_profile_nodes(dst, copy.deepcopy(src['profile_nodes']))
-        dst['profile_var'].set(src['profile_var'].get())
-        for key in ('diameter', 'stepover', 'raster_offset', 'stepdown', 'raster_final_stepdown',
-                    'extra_offset',
-                    'vbit_angle', 'vcarve_stepdown', 'vcarve_final_stepdown',
-                    'cutout_depth', 'cutout_stepdown', 'cutout_final_stepdown', 'cutout_extra_offset',
-                    'contour_z_increment', 'contour_lateral_tol', 'feed_rate',
-                    'plunge_rate', 'spindle_rpm', 'threshold',
-                    'min_fw', 'max_fw', 'pocket_boundary_offset',
-                    'reghole_diameter', 'reghole_depth', 'reghole_inset', 'reghole_spacing',
-                    'undercut_z_increment'
-                    ) + _UNDERCUT_KEYS:
-            # Auto first, like _apply_step_dict: an Auto sync fired by the
-            # value write must see the copied Auto state, not the default.
-            if dst[key].auto_var is not None and src[key].auto_var is not None:
-                dst[key].auto_var.set(src[key].auto_var.get())
-            dst[key].set(src[key].get())
-        dst['z_range'].set(*src['z_range'].get())
-        dst['raster_dir_var'].set(src['raster_dir_var'].get())
-        for key in ('library_material_id_var', 'library_tool_name_var',
-                    'library_tool_id_var'):
-            dst[key].set(src[key].get())
-        dst['reghole_pattern_var'].set(src['reghole_pattern_var'].get())
-        dst['reghole_diag_dir_var'].set(src['reghole_diag_dir_var'].get())
-        dst['contour_adaptive_var'].set(src['contour_adaptive_var'].get())
-        dst['undercut_open_var'].set(src['undercut_open_var'].get())
-        dst['tsp_2opt_var'].set(src['tsp_2opt_var'].get())
-        dst['avoid_air_var'].set(src['avoid_air_var'].get())
-        dst['gating_mode_var'].set(src['gating_mode_var'].get())
-        for key in ('ramp_in_enabled', 'ramp_angle_deg', 'ramp_max_length_mm',
-                    'ramp_start_z_mm', 'ramp_max_depth_mm',
-                    'backoff_enabled', 'backoff_distance_mm',
-                    'arc_rapids_enabled', 'arc_radius_mm'):
-            dst[f'{key}_var'].set(src[f'{key}_var'].get())
+        """Append a copy of the currently selected step after the last step.
+        The copy starts uncomputed."""
+        if self._current_step() is not None:
+            self._add_step(at_end=True)
 
     def _confirm_remove_step(self, step):
         """Ask before removing *step*; the last remaining step stays."""
