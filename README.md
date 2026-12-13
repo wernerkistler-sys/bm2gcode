@@ -489,6 +489,7 @@ Tool path dress-ups (ramp-in, back-off, arc-rounding) are configured per step in
 |---|---|---|
 | Add Step Before Current Step | | Insert a new step before the currently active step tab, with a copy of its settings. |
 | Add Step After Current Step | | Insert a new step after the currently active step tab, with a copy of its settings (same as the tab's **Add step** button). |
+| Duplicate Current Step | | Append a copy of the currently active step — all its settings, dress-ups and source visibility — after the last step. The copy starts uncomputed. |
 | Remove Current Step… | | Remove the currently active step after confirmation (same as the tab's **Remove this step** button). Disabled while only one step exists. |
 | Compute Current Step | F5 | Compute the toolpath for the currently active step tab. If the step's cuts read the previous step's toolpath (a Process Region other than Full depth map or Depth map change, or Contour's Avoid cutting air) and an earlier step is outdated or not computed, it asks whether to recompute those steps first. **No** computes this step against the results as they are. |
 | Compute All Steps | F6 | Compute, in sequence, every step whose result is outdated or not computed. Steps that are up to date are skipped. |

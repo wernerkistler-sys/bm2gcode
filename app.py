@@ -272,6 +272,9 @@ class GCodeGeneratorApp:
             label="Add Step After Current Step",
             command=self._add_step)
         self._steps_menu.add_command(
+            label="Duplicate Current Step",
+            command=self._duplicate_step)
+        self._steps_menu.add_command(
             label="Remove Current Step…",
             command=lambda: self._confirm_remove_step(
                 self.steps[self._steps_nb.index("current")]))
@@ -1190,10 +1193,10 @@ class GCodeGeneratorApp:
         self._on_layers_structure_changed()
         self._select_layer_tab(dup)
 
-    def _add_step(self, before=False):
-        """Insert a new step tab after the currently selected tab, or before
-        it when *before* is true. The new step copies the selected step's
-        settings."""
+    def _add_step(self, before=False, at_end=False):
+        """Insert a new step tab after the currently selected tab, before
+        it when *before* is true, or after the last tab when *at_end* is
+        true. The new step copies the selected step's settings."""
         # Capture the currently selected step for cloning its settings.
         src = None
         if self.steps:
@@ -1204,7 +1207,9 @@ class GCodeGeneratorApp:
 
         # Insert position: after (or before) the selected tab, or 0 on
         # first call.
-        if self.steps:
+        if self.steps and at_end:
+            insert_at = len(self.steps)
+        elif self.steps:
             try:
                 current = self._steps_nb.index("current")
                 insert_at = current if before else current + 1
@@ -1273,6 +1278,18 @@ class GCodeGeneratorApp:
         self.display_mode_var.set(DISPLAY_ORIGINAL)
         self._expand_section('steps')
         self._steps_nb.select(tab)
+
+    def _duplicate_step(self):
+        """Append a copy of the currently selected step after the last step:
+        every setting a project file stores for it, dress-ups and source
+        visibility included. The copy starts uncomputed."""
+        src = self._current_step()
+        if src is None:
+            return
+        settings = self._step_to_dict(src)
+        self._add_step(at_end=True)
+        self._apply_step_dict(self.steps[-1], settings)
+        self._refresh_step_infos()
 
     def _copy_step_settings(self, src, dst):
         """Copy all user-editable settings from src step dict to dst step dict."""
