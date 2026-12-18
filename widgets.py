@@ -408,7 +408,8 @@ class DepthEntry(LabeledEntry):
                          increment=self._INCREMENT[unit], **kw)
         self._apply_limits()
         if self._unit_label is not None:
-            self._unit_label.config(textvariable=self.unit_var, cursor="hand2")
+            self._unit_label.config(textvariable=self.unit_var, cursor="hand2",
+                                    style="UnitToggle.TLabel")
             self._unit_label.bind("<Button-1>", self._on_unit_click)
 
     def _max_depth(self):

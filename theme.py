@@ -3,7 +3,8 @@
 ``apply(root, mode)`` sets the theme, the UI font family and the colours of
 the app's own label styles (``Muted.TLabel``, ``Warning.TLabel``,
 ``Error.TLabel``, ``Heading.TLabel``, ``SelectedStepInfo.TLabel``,
-``Result.TLabel``, ``Disclosure.TLabel``, ``Group.TLabelframe``) and redraws the ``chevron``
+``Result.TLabel``, ``Disclosure.TLabel``, ``UnitToggle.TLabel``,
+``Group.TLabelframe``) and redraws the ``chevron``
 images in the mode's colours. Widgets that are not ttk (tk.Text, tk.Listbox,
 tk.Canvas, tk.PanedWindow, menus) take their colours from the palette
 sv-ttk sets with ``tk_setPalette``, so they must not set their own
@@ -71,10 +72,11 @@ _BODY_PX = -13
 
 # The app's named fonts, derived from the body font: name -> (size, weight).
 _DERIVED = {
-    'AppBoldFont':    (_BODY_PX, 'bold'),
-    'AppSmallFont':   (-10, 'normal'),
-    'AppTitleFont':   (-16, 'bold'),
-    'AppDisplayFont': (-18, 'normal'),
+    'AppBoldFont':      (_BODY_PX, 'bold', False),
+    'AppSmallFont':     (-10, 'normal', False),
+    'AppTitleFont':     (-16, 'bold', False),
+    'AppDisplayFont':   (-18, 'normal', False),
+    'AppUnderlineFont': (_BODY_PX, 'normal', True),
 }
 
 _listeners = []
@@ -238,12 +240,12 @@ def colors():
 
 def font(name):
     """The name of one of the app's named fonts ('bold', 'small', 'title',
-    'display'), created from the body font on first use."""
+    'display', 'underline'), created from the body font on first use."""
     full = f"App{name.capitalize()}Font"
     if full not in tkfont.names():
-        size, weight = _DERIVED[full]
+        size, weight, underline = _DERIVED[full]
         _fonts[full] = tkfont.Font(name=full, family=_family(), size=size,
-                                   weight=weight)
+                                   weight=weight, underline=underline)
     return full
 
 
@@ -433,13 +435,13 @@ def _configure_fonts(root):
         tkfont.nametofont('SunValleyBodyStrongFont').configure(
             size=_BODY_PX, weight='bold')
         tkfont.nametofont('SunValleyCaptionFont').configure(size=-11)
-    for full, (size, weight) in _DERIVED.items():
+    for full, (size, weight, underline) in _DERIVED.items():
         if full in tkfont.names(root):
             tkfont.nametofont(full).configure(family=family, size=size,
-                                              weight=weight)
+                                              weight=weight, underline=underline)
         else:
-            _fonts[full] = tkfont.Font(root, name=full, family=family,
-                                       size=size, weight=weight)
+            _fonts[full] = tkfont.Font(root, name=full, family=family, size=size,
+                                       weight=weight, underline=underline)
 
 
 def _configure_styles(root):
@@ -461,6 +463,12 @@ def _configure_styles(root):
     # Only the colours change on hover: clam would also lighten the
     # background of an active label.
     style.map('Disclosure.TLabel', foreground=[('active', c['accent'])],
+              background=[('active', style.lookup('TLabel', 'background'))])
+    # A clickable unit tag (widgets.DepthEntry): muted like the plain unit
+    # tags, underlined, in the accent colour on hover.
+    style.configure('UnitToggle.TLabel', font='AppUnderlineFont',
+                    foreground=c['muted'])
+    style.map('UnitToggle.TLabel', foreground=[('active', c['accent'])],
               background=[('active', style.lookup('TLabel', 'background'))])
     style.configure('Result.TLabel', font='AppBoldFont',
                     foreground=c['accent'])
