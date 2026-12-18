@@ -43,6 +43,12 @@ class Layer:
                                       # layer's black pixels are mapped to;
                                       # max_depth_pct < min_depth_pct flips
                                       # the layer's polarity
+    depth_unit: str = "%"            # unit the Depth range is given in:
+                                      # "%" or "mm"; for "mm" the app
+                                      # derives min/max_depth_pct from
+                                      # min/max_depth_mm and Max cut depth
+    min_depth_mm: float = 0.0
+    max_depth_mm: float = 0.0
     visible: bool = True
     mirror: str = "None"             # see constants.LAYER_MIRRORS; reflects
                                       # the placed layer across a stock flip

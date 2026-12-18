@@ -15,6 +15,7 @@ from tool import UNDERCUT_FIELDS
 from tool_library import (ToolLibrary, ToolDef, Material, CuttingData,
                           new_id, format_value, recommend_cutting,
                           FZ_DIAMETERS_MM, MATERIAL_PRESETS, PLUNGE_FRACTION)
+import depth_units
 import machine_defaults
 import theme
 import stl_mesh
@@ -244,8 +245,10 @@ class LabeledEntry(ttk.Frame):
         self.entry = ttk.Spinbox(self, textvariable=self.var, width=width,
                                  from_=minval, to=maxval, increment=increment)
         self.entry.pack(side=tk.RIGHT)
+        self._unit_label = None
         if unit:
-            ttk.Label(self, text=unit, style="Muted.TLabel").pack(side=tk.RIGHT, padx=(0, 3))
+            self._unit_label = ttk.Label(self, text=unit, style="Muted.TLabel")
+            self._unit_label.pack(side=tk.RIGHT, padx=(0, 3))
         self.auto_var = None
         self._auto_checkbutton = None
         if auto_label is not None:
@@ -376,6 +379,127 @@ class LabeledEntry(ttk.Frame):
             self._auto_checkbutton.pack_forget()
 
 
+class DepthEntry(LabeledEntry):
+    """LabeledEntry for a depth given in % of Max cut depth or in mm.
+
+    The field keeps the unit it holds (``unit_var``): clicking the unit tag
+    switches between % and mm and converts the value, and typing a value
+    with an ``mm`` or ``%`` suffix switches to that unit as typed. A typed
+    value is clamped to [0, 100] %, or to [0, Max cut depth] mm;
+    ``max_depth_fn`` returns the current Max cut depth in mm. ``fraction()``
+    gives the normalised depth (see depth_units.fraction).
+
+    Each entry's (value, unit) pair is consistent whenever its
+    ``committed_var`` is written, and a unit switch always writes it, so
+    callers trace ``committed_var`` alone. Entries in ``_linked`` (the
+    other bound of a range) follow every unit switch, converting their
+    values.
+    """
+
+    _INCREMENT = {'%': 5.0, 'mm': 0.5}
+
+    def __init__(self, parent, label, default, max_depth_fn, unit='%',
+                 show_unit=True, width=8, **kw):
+        self._max_depth_fn = max_depth_fn
+        self.unit_var = tk.StringVar(master=parent, value=unit)
+        self._linked = []
+        super().__init__(parent, label, unit if show_unit else "", default,
+                         width=width, minval=0.0, maxval=100.0,
+                         increment=self._INCREMENT[unit], **kw)
+        self._apply_limits()
+        if self._unit_label is not None:
+            self._unit_label.config(textvariable=self.unit_var, cursor="hand2")
+            self._unit_label.bind("<Button-1>", self._on_unit_click)
+
+    def _max_depth(self):
+        try:
+            return max(float(self._max_depth_fn()), 1e-9)
+        except (TypeError, ValueError):
+            return 1e-9
+
+    def _apply_limits(self):
+        unit = self.unit()
+        to = 100.0 if unit == '%' else self._max_depth()
+        self.entry.config(to=to, increment=self._INCREMENT[unit])
+
+    def _clamped(self, value, cap=True):
+        """Parse *value* (optionally with a unit suffix, which switches this
+        entry's unit) and clamp it at 0 and, for %, at 100; with *cap*, an
+        mm value also at Max cut depth. None if *value* isn't a number."""
+        parsed = depth_units.parse(value, self.unit())
+        if parsed is None:
+            return None
+        v, unit = parsed
+        if unit != self.unit():
+            self._switch_unit(unit, convert_self=False)
+        v = max(v, 0.0)
+        if unit == '%':
+            v = min(v, 100.0)
+        elif cap:
+            v = min(v, self._max_depth())
+        return depth_units.fmt(v)
+
+    def _on_unit_click(self, _event=None):
+        if "disabled" in self.entry.state():
+            return
+        self.commit()
+        self._switch_unit('mm' if self.unit() == '%' else '%', convert_self=True)
+
+    def _switch_unit(self, unit, convert_self):
+        """Switch this entry and its linked entries to *unit*; linked
+        entries always convert their values, this one only with
+        *convert_self* (a typed suffix already gives the value in *unit*)."""
+        for e in [self] + self._linked:
+            e._set_unit(unit, convert=convert_self or e is not self)
+
+    def _set_unit(self, unit, convert):
+        if unit == self.unit():
+            return
+        if convert:
+            v = self.value_in(unit)
+            self.unit_var.set(unit)
+            self._apply_limits()
+            text = depth_units.fmt(v)
+            self.var.set(text)
+            self.committed_var.set(text)
+        else:
+            self.unit_var.set(unit)
+            self._apply_limits()
+
+    def unit(self):
+        return self.unit_var.get()
+
+    def value(self):
+        """The committed value as a float in this entry's unit (0 if the
+        committed text isn't a number)."""
+        parsed = depth_units.parse(self.committed_var.get(), self.unit())
+        return parsed[0] if parsed is not None else 0.0
+
+    def value_in(self, unit):
+        """The committed value expressed in *unit*."""
+        return depth_units.convert(self.value(), self.unit(), unit, self._max_depth())
+
+    def fraction(self):
+        """Normalised depth, in [0, 1]."""
+        return depth_units.fraction(self.value(), self.unit(), self._max_depth())
+
+    def set(self, value):
+        """Set from text (an optional unit suffix switches the unit); an mm
+        value isn't capped at Max cut depth, which may change later."""
+        clamped = self._clamped(value, cap=False)
+        if clamped is None:
+            clamped = str(value)
+        self.var.set(clamped)
+        self.committed_var.set(clamped)
+
+    def set_value(self, value, unit):
+        """Set *value* in *unit*, without converting."""
+        if unit not in depth_units.UNITS:
+            unit = '%'
+        self._set_unit(unit, convert=False)
+        self.set(value)
+
+
 class LabeledRangeEntry(ttk.Frame):
     """Single-row widget for a (low, high) pair sharing one unit:
     [label ← spacer → unit [low] – [high]], the unit placed before the
@@ -389,15 +513,25 @@ class LabeledRangeEntry(ttk.Frame):
     where such a combobox does; if that combobox is too narrow for both
     fields, the dash just gets a little padding. low < high is not
     enforced here; callers validate the pair when they use it.
+
+    With ``max_depth_fn``, the bounds are DepthEntry fields in % of Max cut
+    depth or mm (*unit* is then the initial unit): they share one unit,
+    whose tag is the low field's, and a unit switch in either converts
+    the other.
     """
 
     def __init__(self, parent, label, unit, default_lo, default_hi, width=8,
-                 minval=0.0, maxval=100.0, increment=1.0, span=22, **kw):
+                 minval=0.0, maxval=100.0, increment=1.0, span=22,
+                 max_depth_fn=None, **kw):
         super().__init__(parent, **kw)
         self._label_widget = ttk.Label(self, text=label)
         self._label_widget.pack(side=tk.LEFT)
-        self.hi_entry = LabeledEntry(self, "", "", default_hi, width=width,
-                                     minval=minval, maxval=maxval, increment=increment)
+        if max_depth_fn is not None:
+            self.hi_entry = DepthEntry(self, "", default_hi, max_depth_fn,
+                                       unit=unit, show_unit=False, width=width)
+        else:
+            self.hi_entry = LabeledEntry(self, "", "", default_hi, width=width,
+                                         minval=minval, maxval=maxval, increment=increment)
         self.hi_entry.pack(side=tk.RIGHT)
         dash = ttk.Label(self, text="–", anchor=tk.CENTER)
         # Measured, not assumed: character widths depend on font and DPI.
@@ -416,17 +550,42 @@ class LabeledRangeEntry(ttk.Frame):
             dash.pack(fill=tk.BOTH, expand=True)
         else:   # too narrow to line up: keep the dash readable instead
             dash.pack(side=tk.RIGHT, padx=3)
-        self.lo_entry = LabeledEntry(self, "", unit, default_lo, width=width,
-                                     minval=minval, maxval=maxval, increment=increment)
+        if max_depth_fn is not None:
+            self.lo_entry = DepthEntry(self, "", default_lo, max_depth_fn,
+                                       unit=unit, width=width)
+            self.lo_entry._linked.append(self.hi_entry)
+            self.hi_entry._linked.append(self.lo_entry)
+        else:
+            self.lo_entry = LabeledEntry(self, "", unit, default_lo, width=width,
+                                         minval=minval, maxval=maxval, increment=increment)
         self.lo_entry.pack(side=tk.RIGHT)
 
     def get(self):
         """Committed (low, high) strings."""
         return self.lo_entry.get(), self.hi_entry.get()
 
-    def set(self, lo, hi):
-        self.lo_entry.set(lo)
-        self.hi_entry.set(hi)
+    def set(self, lo, hi, unit=None):
+        """Set both bounds; *unit* (depth ranges only) gives their unit,
+        without converting."""
+        if unit is not None:
+            self.lo_entry.set_value(lo, unit)
+            self.hi_entry.set_value(hi, unit)
+        else:
+            self.lo_entry.set(lo)
+            self.hi_entry.set(hi)
+
+    def unit(self):
+        """The depth range's unit."""
+        return self.lo_entry.unit()
+
+    def values(self):
+        """Depth range only: (low, high) floats in the range's unit."""
+        unit = self.unit()
+        return self.lo_entry.value_in(unit), self.hi_entry.value_in(unit)
+
+    def fractions(self):
+        """Depth range only: normalised (low, high), each in [0, 1]."""
+        return self.lo_entry.fraction(), self.hi_entry.fraction()
 
     def set_state(self, state):
         self.lo_entry.set_state(state)

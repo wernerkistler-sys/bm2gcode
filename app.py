@@ -51,7 +51,7 @@ from constants import (
     DISPLAY_DIFF_RES_UNCUT, DISPLAY_DIFF_UNCUT_UNCUT, DISPLAY_DIFF_DEPTH_MAP,
     DISPLAY_MODES, DISPLAY_3D_MODES, DISPLAY_STEP_MODES,
 )
-from widgets import (ProgressDialog, LabeledEntry, LabeledRangeEntry,
+from widgets import (ProgressDialog, LabeledEntry, LabeledRangeEntry, DepthEntry,
                      SettingsDialog, DressUpDialog, ExportToolpathDialog,
                      ImportSTLDialog, ToolLibraryDialog, ApplyMaterialDialog,
                      _fmt_time)
@@ -77,6 +77,7 @@ from tool_library import (ToolLibrary, cutting_for, step_values_from, sync_state
                           STEPDOWN_FIELDS, SYNC_GEOMETRY_DIFFERS, SYNC_MODIFIED,
                           SYNC_MISSING, SYNC_NO_DATA)
 from dressup import RampSettings, BackoffSettings, ArcSettings, TabSettings
+import depth_units
 import layers as layers_mod
 import machine_defaults
 import theme
@@ -662,22 +663,22 @@ class GCodeGeneratorApp:
         self.margin_mm = LabeledEntry(tab, "Stock margin", "mm", DEFAULTS["margin_mm"],
                                       minval=0.0, maxval=5000.0, increment=1.0)
         self.margin_mm.pack(fill=tk.X, pady=2)
-        self.margin_depth_pct = LabeledEntry(tab, "Margin depth", "%", DEFAULTS["margin_depth_pct"],
-                                             minval=0.0, maxval=100.0, increment=5.0)
-        self.margin_depth_pct.pack(fill=tk.X, pady=2)
-        self.background_depth_pct = LabeledEntry(
-            tab, "Background depth", "%", DEFAULTS["canvas_background_depth_pct"],
-            minval=0.0, maxval=100.0, increment=5.0)
-        self.background_depth_pct.pack(fill=tk.X, pady=2)
+        self.margin_depth = DepthEntry(tab, "Margin depth", DEFAULTS["margin_depth_pct"],
+                                       self._max_depth_mm)
+        self.margin_depth.pack(fill=tk.X, pady=2)
+        self.background_depth = DepthEntry(
+            tab, "Background depth", DEFAULTS["canvas_background_depth_pct"],
+            self._max_depth_mm)
+        self.background_depth.pack(fill=tk.X, pady=2)
 
         self.width_mm.committed_var.trace_add("write", self._on_width_changed)
         self.height_mm.committed_var.trace_add("write", self._on_height_changed)
         self.min_px_per_mm.committed_var.trace_add("write", self._on_min_px_per_mm_changed)
         self.max_megapixels.committed_var.trace_add("write", self._on_max_megapixels_changed)
-        self.max_depth.committed_var.trace_add("write", lambda *_: self._render())
+        self.max_depth.committed_var.trace_add("write", self._on_max_depth_changed)
         self.margin_mm.committed_var.trace_add("write", lambda *_: self._render())
-        self.margin_depth_pct.committed_var.trace_add("write", self._on_depth_map_content_changed)
-        self.background_depth_pct.committed_var.trace_add("write", self._on_depth_map_content_changed)
+        self.margin_depth.committed_var.trace_add("write", self._on_depth_map_content_changed)
+        self.background_depth.committed_var.trace_add("write", self._on_depth_map_content_changed)
         self._on_aspect_lock_toggle()   # apply initial locked state
 
         polarity_row = ttk.Frame(tab)
@@ -1019,9 +1020,13 @@ class GCodeGeneratorApp:
                                minval=0.0, maxval=100.0, increment=5.0)
         opacity.pack(fill=tk.X, pady=2)
         # Max below min is allowed: it flips the source's polarity.
-        depth_range = LabeledRangeEntry(tab, "Depth range", "%",
-                                        str(layer.min_depth_pct), str(layer.max_depth_pct),
-                                        minval=0.0, maxval=100.0, increment=5.0)
+        if layer.depth_unit == 'mm':
+            depth_lo, depth_hi = layer.min_depth_mm, layer.max_depth_mm
+        else:
+            depth_lo, depth_hi = layer.min_depth_pct, layer.max_depth_pct
+        depth_range = LabeledRangeEntry(tab, "Depth range", layer.depth_unit,
+                                        depth_units.fmt(depth_lo), depth_units.fmt(depth_hi),
+                                        max_depth_fn=self._max_depth_mm)
         depth_range.pack(fill=tk.X, pady=2)
 
         # Visible is per-STEP (see step['source_visibility']), not a
@@ -1061,8 +1066,12 @@ class GCodeGeneratorApp:
                 layer.rotation_deg  = float(rot.get())
                 layer.scale_pct     = float(scale.get())
                 layer.opacity_pct   = float(opacity.get())
-                layer.min_depth_pct = float(depth_range.lo_entry.get())
-                layer.max_depth_pct = float(depth_range.hi_entry.get())
+                lo_frac, hi_frac = depth_range.fractions()
+                layer.min_depth_pct = 100.0 * lo_frac
+                layer.max_depth_pct = 100.0 * hi_frac
+                layer.depth_unit = depth_range.unit()
+                layer.min_depth_mm = depth_range.lo_entry.value_in('mm')
+                layer.max_depth_mm = depth_range.hi_entry.value_in('mm')
             except ValueError:
                 return   # mid-edit invalid text -- skip silently
             layer.blend_mode = blend_var.get()   # no-op when is_base
@@ -1442,7 +1451,7 @@ class GCodeGeneratorApp:
         z_range = LabeledRangeEntry(operation_lf, "Z range", "%",
                                     DEFAULTS["step_z_min_pct"],
                                     DEFAULTS["step_z_max_pct"],
-                                    minval=0.0, maxval=100.0, increment=5.0)
+                                    max_depth_fn=self._max_depth_mm)
         step['z_range'] = z_range
 
         # ── Undercut-only op control (hidden unless Undercut algorithm) ──
@@ -2207,7 +2216,7 @@ class GCodeGeneratorApp:
         step['contour_lateral_tol'].set(DEFAULTS["step_contour_lateral_tol"])
         step['undercut_z_increment'].set(DEFAULTS["step_undercut_z_increment"])
         step['undercut_open_var'].set(DEFAULTS["step_undercut_open"])
-        step['z_range'].set(DEFAULTS["step_z_min_pct"], DEFAULTS["step_z_max_pct"])
+        step['z_range'].set(DEFAULTS["step_z_min_pct"], DEFAULTS["step_z_max_pct"], '%')
         step['tsp_2opt_var'].set(bool(int(DEFAULTS["step_tsp_2opt"])))
         step['avoid_air_var'].set(bool(int(DEFAULTS["step_avoid_air"])))
         step['gating_mode_var'].set(DEFAULTS["step_gating_mode"])
@@ -2519,13 +2528,40 @@ class GCodeGeneratorApp:
         return None
 
     def _background_depth(self):
-        """Canvas background depth as a fraction of full depth (the field's
-        default while it doesn't parse)."""
+        """Canvas background depth as a fraction of full depth."""
+        return self.background_depth.fraction()
+
+    def _max_depth_mm(self):
+        """Max cut depth in mm (the default while the field doesn't parse);
+        the reference of every depth field given in % or mm."""
         try:
-            background_depth_pct = float(self.background_depth_pct.get())
-        except ValueError:
-            background_depth_pct = float(DEFAULTS["canvas_background_depth_pct"])
-        return background_depth_pct / 100.0
+            return float(self.max_depth.get())
+        except (AttributeError, ValueError):
+            return float(DEFAULTS["max_depth"])
+
+    def _on_max_depth_changed(self, *_):
+        """Max cut depth committed: depth fields held in mm now stand for
+        another fraction of the depth, so the depth map is rebuilt when
+        any of them is in mm."""
+        in_mm = (self.margin_depth.unit() == 'mm'
+                 or self.background_depth.unit() == 'mm'
+                 or any(l.depth_unit == 'mm' for l in self.layers))
+        if in_mm:
+            self._sync_layer_depth_pcts()
+            self._on_depth_map_content_changed()
+        else:
+            self._render()
+
+    def _sync_layer_depth_pcts(self):
+        """Derive min/max_depth_pct (what layers.py reads) of every source
+        whose Depth range is in mm from its mm values and Max cut depth."""
+        max_depth = self._max_depth_mm()
+        for layer in self.layers:
+            if layer.depth_unit == 'mm':
+                layer.min_depth_pct = 100.0 * depth_units.fraction(
+                    layer.min_depth_mm, 'mm', max_depth)
+                layer.max_depth_pct = 100.0 * depth_units.fraction(
+                    layer.max_depth_mm, 'mm', max_depth)
 
     def _composite_with_visibility(self, visibility):
         """Composite self.layers onto the current canvas shape, gating
@@ -3497,8 +3533,8 @@ class GCodeGeneratorApp:
             'contour_lateral_tol':    step['contour_lateral_tol'].get(),
             'undercut_z_increment': step['undercut_z_increment'].get(),
             'undercut_open':        step['undercut_open_var'].get(),
-            'z_min_pct':            step['z_range'].get()[0],
-            'z_max_pct':            step['z_range'].get()[1],
+            'z_range_unit':         step['z_range'].unit(),
+            **self._z_range_values(step),
             'tsp_2opt':             step['tsp_2opt_var'].get(),
             'avoid_air':            step['avoid_air_var'].get(),
             'feed_rate':            step['feed_rate'].get(),
@@ -3578,8 +3614,12 @@ class GCodeGeneratorApp:
         undercut_open = d.get('undercut_open', DEFAULTS['step_undercut_open'])
         step['undercut_open_var'].set(undercut_open if undercut_open in UNDERCUT_OPEN_MODES
                                       else DEFAULTS['step_undercut_open'])
-        step['z_range'].set(d.get('z_min_pct', DEFAULTS['step_z_min_pct']),
-                            d.get('z_max_pct', DEFAULTS['step_z_max_pct']))
+        if d.get('z_range_unit') == 'mm':
+            step['z_range'].set(d.get('z_min_mm', 0.0), d.get('z_max_mm', self._max_depth_mm()),
+                                'mm')
+        else:
+            step['z_range'].set(d.get('z_min_pct', DEFAULTS['step_z_min_pct']),
+                                d.get('z_max_pct', DEFAULTS['step_z_max_pct']), '%')
         step['tsp_2opt_var'].set(bool(d.get('tsp_2opt', False)))
         step['avoid_air_var'].set(bool(d.get('avoid_air', False)))
         step['feed_rate'].set(d.get('feed_rate', DEFAULTS['step_feed_rate']))
@@ -3673,9 +3713,13 @@ class GCodeGeneratorApp:
             'opacity_pct':  layer.opacity_pct,
             'min_depth_pct': layer.min_depth_pct,
             'max_depth_pct': layer.max_depth_pct,
+            'depth_unit':   layer.depth_unit,
             'visible':      layer.visible,
             'mirror':       layer.mirror,
         }
+        if layer.depth_unit == 'mm':
+            d['min_depth_mm'] = layer.min_depth_mm
+            d['max_depth_mm'] = layer.max_depth_mm
         if layer.source_kind == 'stl' and layer.stl_params:
             d['stl_params'] = dict(layer.stl_params)
         return d
@@ -3741,6 +3785,15 @@ class GCodeGeneratorApp:
         layer.opacity_pct  = float(d.get('opacity_pct', 100.0))
         layer.min_depth_pct = float(d.get('min_depth_pct', 0.0))
         layer.max_depth_pct = float(d.get('max_depth_pct', 100.0))
+        if d.get('depth_unit') == 'mm':
+            # Max cut depth is restored before the sources, so the
+            # percentages follow from the mm values here.
+            max_depth = self._max_depth_mm()
+            layer.depth_unit   = 'mm'
+            layer.min_depth_mm = float(d.get('min_depth_mm', 0.0))
+            layer.max_depth_mm = float(d.get('max_depth_mm', max_depth))
+            layer.min_depth_pct = 100.0 * depth_units.fraction(layer.min_depth_mm, 'mm', max_depth)
+            layer.max_depth_pct = 100.0 * depth_units.fraction(layer.max_depth_mm, 'mm', max_depth)
         layer.visible      = bool(d.get('visible', True))
         layer.mirror       = d.get('mirror', DEFAULTS['layer_mirror'])
         return layer
@@ -3748,14 +3801,10 @@ class GCodeGeneratorApp:
     def _project_snapshot(self):
         """Return a JSON-able dict describing all persistable project state."""
         W, H = self._canvas_shape_px() if self.layers else (None, None)
-        try:
-            background_depth_pct = float(self.background_depth_pct.get())
-        except ValueError:
-            background_depth_pct = float(DEFAULTS["canvas_background_depth_pct"])
         return {
             'layers': [self._layer_to_dict(l) for l in self.layers],
             'canvas': {
-                'background_depth_pct': background_depth_pct,
+                **self._depth_field_values('background_depth', self.background_depth),
                 'width_px':  W,
                 'height_px': H,
             },
@@ -3766,7 +3815,7 @@ class GCodeGeneratorApp:
                 'max_megapixels':  self.max_megapixels.get(),
                 'max_depth':       self.max_depth.get(),
                 'margin_mm':       self.margin_mm.get(),
-                'margin_depth_pct': self.margin_depth_pct.get(),
+                **self._depth_field_values('margin_depth', self.margin_depth),
                 'surface':         self.surface.get(),
                 'origin':          self.origin_var.get(),
                 'aspect_locked':   self._aspect_lock_var.get(),
@@ -3860,8 +3909,8 @@ class GCodeGeneratorApp:
             self._applying_project = False
         self.max_depth.set(DEFAULTS['max_depth'])
         self.margin_mm.set(DEFAULTS['margin_mm'])
-        self.margin_depth_pct.set(DEFAULTS['margin_depth_pct'])
-        self.background_depth_pct.set(DEFAULTS['canvas_background_depth_pct'])
+        self.margin_depth.set_value(DEFAULTS['margin_depth_pct'], '%')
+        self.background_depth.set_value(DEFAULTS['canvas_background_depth_pct'], '%')
         self.surface.set(DEFAULTS['surface'])
         self.origin_var.set(DEFAULTS['origin'])
         self._set_project_material(*self._default_material())
@@ -4075,7 +4124,7 @@ class GCodeGeneratorApp:
         self.max_megapixels.set(g.get('max_megapixels', DEFAULTS['max_megapixels']))
         self.max_depth.set(g.get('max_depth', DEFAULTS['max_depth']))
         self.margin_mm.set(g.get('margin_mm', DEFAULTS['margin_mm']))
-        self.margin_depth_pct.set(g.get('margin_depth_pct', DEFAULTS['margin_depth_pct']))
+        self._load_depth_field(self.margin_depth, g, 'margin_depth', DEFAULTS['margin_depth_pct'])
         self.surface.set(g.get('surface', DEFAULTS['surface']))
         self.origin_var.set(g.get('origin', DEFAULTS['origin']))
         if g.get('material_id'):
@@ -4156,8 +4205,8 @@ class GCodeGeneratorApp:
                 else:
                     failed.append(d.get('name') or d.get('path') or d.get('path_rel') or "?")
             self.layers = resolved_layers
-            self.background_depth_pct.set(
-                str(c.get('background_depth_pct', DEFAULTS['canvas_background_depth_pct'])))
+            self._load_depth_field(self.background_depth, c, 'background_depth',
+                                   DEFAULTS['canvas_background_depth_pct'])
             if self._aspect_lock_var.get() and self.layers:
                 self._image_aspect = layers_mod.native_aspect(self.layers[0])
                 self._recalc_height()
@@ -4297,14 +4346,44 @@ class GCodeGeneratorApp:
             "V-Carving Clean-up requires a preceding V-Carving (Hybrid) step.")
 
     def _step_z_range(self, step):
-        """The step's Z range as a normalised (lo, hi) pair; raises
-        _StepInputError unless 0 % <= min <= max <= 100 % (min == max is
-        the single level max; 0 % – 0 % faces the stock surface)."""
-        lo_pct, hi_pct = (float(v) for v in step['z_range'].get())
-        if not 0.0 <= lo_pct <= hi_pct <= 100.0:
-            raise _StepInputError(f"Z range min ({lo_pct:g} %) must not exceed "
-                                  f"its max ({hi_pct:g} %).")
-        return lo_pct / 100.0, hi_pct / 100.0
+        """The step's Z range as a normalised (lo, hi) pair, each clamped
+        to [0, 1] (an mm bound deeper than Max cut depth means full depth);
+        raises _StepInputError unless min <= max (min == max is the single
+        level max; 0 – 0 faces the stock surface)."""
+        z_range = step['z_range']
+        lo, hi = z_range.values()
+        if lo > hi:
+            unit = z_range.unit()
+            raise _StepInputError(f"Z range min ({depth_units.fmt(lo)} {unit}) must not "
+                                  f"exceed its max ({depth_units.fmt(hi)} {unit}).")
+        return z_range.fractions()
+
+    @staticmethod
+    def _z_range_values(step):
+        """The step's Z range bounds for a project file, keyed by unit."""
+        z_range = step['z_range']
+        lo, hi = z_range.get()
+        if z_range.unit() == 'mm':
+            return {'z_min_mm': lo, 'z_max_mm': hi}
+        return {'z_min_pct': lo, 'z_max_pct': hi}
+
+    @staticmethod
+    def _depth_field_values(key, field):
+        """A DepthEntry's value and unit for a project file: *key*_unit plus
+        *key*_pct or *key*_mm."""
+        value = field.value()
+        if field.unit() == 'mm':
+            return {f'{key}_unit': 'mm', f'{key}_mm': value}
+        return {f'{key}_unit': '%', f'{key}_pct': value}
+
+    @staticmethod
+    def _load_depth_field(field, d, key, default_pct):
+        """Restore a DepthEntry saved by _depth_field_values; a project
+        without *key*_unit holds the value in %."""
+        if d.get(f'{key}_unit') == 'mm':
+            field.set_value(d.get(f'{key}_mm', 0.0), 'mm')
+        else:
+            field.set_value(d.get(f'{key}_pct', default_pct), '%')
 
     def _gather_step_params(self, step, light=False):
         """Read and validate all parameters for one step.
@@ -4551,7 +4630,7 @@ class GCodeGeneratorApp:
             'max_megapixels':   num(self.max_megapixels),
             'max_depth':        num(self.max_depth),
             'margin_mm':        num(self.margin_mm),
-            'margin_depth_pct': num(self.margin_depth_pct),
+            'margin_depth':     self.margin_depth.fraction(),
             'background_depth': self._background_depth(),
             'surface':          self.surface.get(),
             'origin':           self.origin_var.get(),
@@ -5723,14 +5802,11 @@ class GCodeGeneratorApp:
         pad_y, pad_x = self._margin_pad_px(H, W)
         if pad_y == 0 and pad_x == 0:
             return img
-        try:
-            depth_pct = float(self.margin_depth_pct.get()) / 100.0
-            if self.surface.get() == "white":
-                pad_val = np.float32(1.0 - depth_pct)  # white = z=0; deeper cut → darker
-            else:
-                pad_val = np.float32(depth_pct)         # black = z=0; deeper cut → brighter
-        except (ValueError, ZeroDivisionError):
-            return img
+        depth = self.margin_depth.fraction()
+        if self.surface.get() == "white":
+            pad_val = np.float32(1.0 - depth)  # white = z=0; deeper cut → darker
+        else:
+            pad_val = np.float32(depth)         # black = z=0; deeper cut → brighter
         return np.pad(img, ((pad_y, pad_y), (pad_x, pad_x)),
                       mode="constant", constant_values=pad_val)
 

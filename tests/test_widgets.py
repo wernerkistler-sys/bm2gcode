@@ -120,6 +120,41 @@ else:
     _rng.lo_entry.var.set("40")
     _rng.lo_entry._commit()
     check("a typed bound commits", _rng.get() == ("40", "100"))
+
+    print("depth entry")
+    from widgets import DepthEntry
+    _max_depth = [20.0]
+    _d = DepthEntry(_root, "Margin depth", "25", lambda: _max_depth[0])
+    check("starts in %", _d.unit() == '%' and abs(_d.fraction() - 0.25) < 1e-9)
+    _d.var.set("5mm")
+    _d._commit()
+    check("typed mm suffix switches unit", _d.unit() == 'mm' and _d.get() == "5")
+    check("mm fraction", abs(_d.fraction() - 0.25) < 1e-9)
+    _max_depth[0] = 10.0
+    check("mm value kept when Max cut depth changes",
+          _d.get() == "5" and abs(_d.fraction() - 0.5) < 1e-9)
+    _d.var.set("30 mm")
+    _d._commit()
+    check("typed mm clamps to Max cut depth", _d.get() == "10")
+    _d._on_unit_click()
+    check("unit click converts to %", _d.unit() == '%' and _d.get() == "100")
+    _d.set_value(40, 'mm')
+    check("set_value keeps mm beyond Max cut depth",
+          _d.get() == "40" and _d.fraction() == 1.0)
+
+    _max_depth[0] = 20.0
+    _z = LabeledRangeEntry(_root, "Z range", "%", "0", "100",
+                           max_depth_fn=lambda: _max_depth[0])
+    _z.hi_entry.var.set("12mm")
+    _z.hi_entry._commit()
+    check("typed suffix switches both bounds",
+          _z.unit() == 'mm' and _z.lo_entry.unit() == 'mm' and _z.get() == ("0", "12"))
+    check("range fractions", all(abs(a - b) < 1e-9
+                                 for a, b in zip(_z.fractions(), (0.0, 0.6))))
+    _z.lo_entry._on_unit_click()
+    check("unit click converts both bounds", _z.unit() == '%' and _z.get() == ("0", "60"))
+    _z.set(2, 8, 'mm')
+    check("set with unit", _z.unit() == 'mm' and _z.values() == (2.0, 8.0))
     _root.destroy()
 
 if FAILURES:
