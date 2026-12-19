@@ -314,7 +314,7 @@ class GCodeGeneratorApp:
         for mode, key in _display_hotkeys:
             self._view_menu.add_radiobutton(
                 label=mode,
-                accelerator=key,
+                accelerator=f"Ctrl+{key}",
                 variable=self.display_mode_var,
                 value=mode,
                 command=self._on_display_mode_changed,
@@ -373,17 +373,16 @@ class GCodeGeneratorApp:
             self.steps[self._steps_nb.index("current")]))
         self.root.bind("<F6>", lambda _: self._compute_all_steps())
 
+        # Ctrl+digit inserts no text, so these work whatever has focus.
         def _make_mode_handler(mode):
             def _handler(e):
-                fw = self.root.focus_get()
-                if isinstance(fw, (tk.Entry, ttk.Entry, tk.Text)):
-                    return  # don't steal keypresses from text-entry widgets
                 self.display_mode_var.set(mode)
                 self._on_display_mode_changed()
+                return "break"
             return _handler
 
         for mode, key in _display_hotkeys:
-            self.root.bind(f"<Key-{key}>", _make_mode_handler(mode))
+            self.root.bind(f"<Control-Key-{key}>", _make_mode_handler(mode))
 
         def _make_toggle_handler(var):
             def _handler(e):
