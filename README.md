@@ -877,7 +877,7 @@ Raster Scan, Contour, V-Carving and Pocket use independent lateral and vertical 
 
 #### Geodesic terrain linking
 
-Connects nearby segments with a path that follows the roughing surface, avoiding unnecessary retracts. Implemented as Dijkstra shortest-path on the pixel grid with 8-connected neighbours and 3-D arc-length as the edge cost (√(Δxy² + Δz²)). Falls back to a straight Bresenham line if no path is found within the search margin.
+Connects nearby segments with a path that follows the roughing surface, avoiding unnecessary retracts. In Raster, Pocket and Level Clearing a gap counts as nearby when it is shorter than twice the Step-over or the tool diameter, whichever is larger; path ordering treats such gaps as free. A link runs at the depth its pass cuts to, so it removes nothing the pass wouldn't; across lines the pass hasn't cut yet, it cuts a full-width slot for at most one tool diameter, as the first line of a pass does. Implemented as Dijkstra shortest-path on the pixel grid with 8-connected neighbours and 3-D arc-length as the edge cost (√(Δxy² + Δz²)). Falls back to a straight Bresenham line if no path is found within the search margin.
 
 #### Zig-Zag per-region ordering
 

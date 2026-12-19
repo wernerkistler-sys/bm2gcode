@@ -3205,7 +3205,8 @@ def compute_raster_toolpath(depth_map, n_grey_levels, tool,
     total_segs       = 0
     n_links_inserted = 0
     n_links          = 0
-    link_threshold_mm = 2.0 * step_mm
+    # longest gap bridged by a link instead of a retract
+    link_threshold_mm = max(2.0 * step_mm, tool.diameter_mm)
 
     # ── Phase 1: full-depth reference path (no terrain links) ────
     progress(40, "Phase 1: generating full-depth reference path…")
@@ -4293,7 +4294,7 @@ def compute_pocket_toolpath(depth_map, n_grey_levels, tool,
         if IS_ZIGZAG or IS_ONION:
             pass_ids = pruned_ids
         progress(70, f"Removed {air_pruned_mm:.0f} mm of air cutting.")
-    link_threshold_mm = 2.0 * step_mm   # longest gap bridged by a link instead of a retract
+    link_threshold_mm = max(2.0 * step_mm, tool.diameter_mm)   # longest gap bridged by a link instead of a retract
 
     # ── Stage 6 · Per-pass ordering + terrain link insertion ─────────────
     # For Zig-Zag, a short gap between two segments both belonging to the
@@ -4664,7 +4665,8 @@ def compute_level_clearing_toolpath(depth_map, n_grey_levels, tool,
     # cleared: the normalised floor the regions cut so far leave at every
     # tool-centre pixel, which geodesic links follow.
     cleared = np.zeros((H, W), dtype=np.float32)
-    link_threshold_mm = 2.0 * step_mm
+    # longest gap bridged by a link instead of a retract
+    link_threshold_mm = max(2.0 * step_mm, tool.diameter_mm)
     # Each region's linked segments are simplified as soon as they are
     # ordered (simplification works segment by segment), so the dense
     # points never pile up across regions.
