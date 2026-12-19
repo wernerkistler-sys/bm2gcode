@@ -20,7 +20,8 @@ from stl_mesh import (load_stl, generate_dexels, generate_heightmap, mesh_z_boun
                       normalize_and_orient)
 from tool import Tool, undercut_geometry_error
 from undercut import (build_undercut_kernels, compute_undercut_toolpath,
-                      NECK, _GapPicker, _Level, _disk_dilation, _floor_ceil_at, _open_to_sky, _head_profile, _resample_gaps)
+                      NECK, _GapPicker, _Level, _disk_dilation, _floor_ceil_at, _open_to_sky, _head_profile, _resample_gaps,
+                      _shared_gaps)
 
 FAILURES = []
 
@@ -1157,6 +1158,82 @@ tp_z1 = compute_undercut_toolpath(depth, gaps, tool, 0.5, 30.0, HC, SIZE_MM, SIZ
 _z1 = sorted({round(-p[2] / HC, 6) for s in tp_z1.segments for p in s})
 check("min == max cuts that single level",
       len(tp_z1.segments) > 0 and len(_z1) == 1 and abs(_z1[0] - _zall[-1]) < 1e-6)
+
+
+print("lone gap columns")
+# Gaps (pixel, ceil, floor) on an 8 x 8 grid: a lone one at (0, 0); a pair
+# side by side at (2, 2)/(2, 3) and a diagonal pair at (4, 4)/(5, 5), each
+# sharing air; and at (7, 0)/(7, 1) two gaps beside each other at other
+# depths.
+_sg = _shared_gaps(Gaps.from_lists((8, 8), [0, 18, 19, 36, 45, 56, 57],
+                                   [0.1, 0.2, 0.5, 0.3, 0.4, 0.1, 0.6],
+                                   [0.5, 0.6, 0.9, 0.7, 0.8, 0.3, 0.9]))
+check("a gap no neighbour shares air with is dropped, the others kept",
+      sorted(_sg.pixel_index().tolist()) == [18, 19, 36, 45] and _sg.counts[0, 0] == 0)
+check("air at other depths beside a gap doesn't keep it",
+      _sg.counts[7, 0] == 0 and _sg.counts[7, 1] == 0)
+_sg_all = Gaps.from_lists((8, 8), [18, 19], [0.2, 0.5], [0.6, 0.9])
+check("gaps that all share air come back unchanged", _shared_gaps(_sg_all) is _sg_all)
+
+
+print("undercut toolpath: pixel-thin overhang on a wall")
+# A frame (stock top) beside a bar 10.5 mm deep. One pixel of the frame's
+# edge sticks out over the bar with air below it from 1.4 mm down to the
+# bar: a frame wall leaning out a hair where a bar meets it, as a faceted
+# mesh gives it. At 6 mm the 10 mm Lollipop's rim lies at 1 mm, in the
+# solid above that air, so the pixel's gap gives the tool no room, but it
+# makes positions beside the wall less blocked than a plunge does; at 9 mm
+# the rim lies at 4 mm, inside that air. A mushroom elsewhere has
+# undercuts, so no level is skipped.
+_wn, _wppm, _wmd = 300, 5.0, 26.0
+depth_w = np.ones((_wn, _wn), np.float32)
+depth_w[:, 150:] = 0.404
+depth_w[:, 201:] = 0.0
+depth_w[150, 200] = 0.0
+depth_w[20:60, 20:60] = 0.0
+_cap = np.zeros((_wn, _wn), bool)
+_cap[20:60, 20:60] = True
+_cap[35:45, 35:45] = False
+_pix_c = np.flatnonzero(_cap.ravel())
+gaps_w = Gaps.from_lists((_wn, _wn), np.r_[150 * _wn + 200, _pix_c],
+                         np.r_[0.054, np.full(_pix_c.size, 0.03)],
+                         np.r_[0.404, np.full(_pix_c.size, 0.95)])
+tool_w = Tool("Lollipop", 10.0, neck_diameter_mm=6.0, neck_length_mm=30.0)
+tp_w = compute_undercut_toolpath(depth_w, gaps_w, tool_w, 3.0, 66.0, _wmd,
+                                 _wn / _wppm, _wn / _wppm, cut_direction="Climb",
+                                 open_undercuts="air", previous_result=depth_w.copy())
+# The same overhang along a whole stretch of wall, the wall's edge pixels
+# all holding the air: shared by its neighbours, it stays, and at 6 mm the
+# rim is still above it.
+depth_wl = depth_w.copy()
+depth_wl[100:200, 200] = 0.0
+_pix_l = np.arange(100, 200) * _wn + 200
+gaps_wl = Gaps.from_lists((_wn, _wn), np.r_[_pix_l, _pix_c],
+                          np.r_[np.full(_pix_l.size, 0.054), np.full(_pix_c.size, 0.03)],
+                          np.r_[np.full(_pix_l.size, 0.404), np.full(_pix_c.size, 0.95)])
+tp_wl = compute_undercut_toolpath(depth_wl, gaps_wl, tool_w, 3.0, 66.0, _wmd,
+                                  _wn / _wppm, _wn / _wppm, cut_direction="Climb",
+                                  open_undercuts="air", previous_result=depth_wl.copy())
+
+
+def _w_at(seg, z, near_wall):
+    a = np.array(seg)
+    if abs(a[0][2] + z) > 1e-6:
+        return False
+    cols = a[:, 0] * _wppm
+    return bool(np.any(np.abs(cols - 200) < 40) if near_wall else np.all(cols < 100))
+
+
+check("pixel-thin overhang, lone column: nothing cut along the wall at any level",
+      not any(_w_at(s, z, True) for s in tp_w.segments
+              for z in (6.0, 9.0, 12.0, 15.0, 18.0, 21.0, 24.0, 26.0)))
+check("pixel-thin overhang along the wall: nothing cut there where the head can't reach it",
+      not any(_w_at(s, 6.0, True) for s in tp_wl.segments))
+check("pixel-thin overhang along the wall: cut where the rim reaches into it",
+      any(_w_at(s, 9.0, True) for s in tp_wl.segments))
+check("pixel-thin overhang: the mushroom is still cut at every level from 9 mm down",
+      all(any(_w_at(s, z, False) for s in tp_w.segments)
+          for z in (9.0, 12.0, 15.0, 18.0, 21.0, 24.0, 26.0)))
 
 print()
 if FAILURES:

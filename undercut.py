@@ -30,6 +30,9 @@ OPEN_BOTTOM_TOL = 1e-4  # a gap floor this close to full depth is open below
 # contour and its simplification each lie within about a pixel of the ring.
 RETRACE_CLEARANCE_PX = 2.0
 ROOM_SKY = 1.0e6  # room of a clear-sky point: nothing there is left to cut
+# Share of a blocked pixel's plunge collision a gap must take away for the
+# waterline beside it to count as undercut (see the ring stretches).
+GAP_GAIN_MIN = 0.5
 
 
 def equivalent_2p5d_tool(tool):
@@ -219,6 +222,39 @@ def _open_to_sky(depth_map, gaps):
     keep = ~merged
     return (top.reshape(depth_map.shape).astype(depth_map.dtype),
             Gaps.from_lists(gaps.shape, pix[keep], gaps.ceil[keep], gaps.floor[keep]))
+
+
+def _shared_gaps(gaps):
+    """*gaps* without those whose air no column beside them shares: a gap
+    is kept where one of its 8 neighbours has a gap overlapping it in
+    depth. A lone gap column is a feature narrower than a pixel that only
+    some pixel centres land in -- a faceted wall leaning out a hair, a
+    blade along a crease -- which the grid can't resolve, though a Lollipop's
+    rim, filling only a sliver of depth in a column at its radius, fits
+    into it. Taken as solid, it can only cost cuts, never gouge."""
+    from layers import Gaps
+    pix = gaps.pixel_index()
+    if pix.size == 0:
+        return gaps
+    H, W = gaps.shape
+    r, c = np.divmod(pix, W)
+    counts = np.diff(gaps.offsets)
+    shared = np.zeros(pix.size, bool)
+    for dr in (-1, 0, 1):
+        for dc in (-1, 0, 1):
+            if dr == 0 and dc == 0:
+                continue
+            rr, cc = r + dr, c + dc
+            inside = (rr >= 0) & (rr < H) & (cc >= 0) & (cc < W)
+            q = np.where(inside, rr * W + cc, 0)
+            for k in range(int(counts.max())):
+                has = inside & (k < counts[q])
+                j = np.where(has, gaps.offsets[q] + k, 0)
+                shared |= (has & (gaps.ceil[j] < gaps.floor)
+                           & (gaps.floor[j] > gaps.ceil))
+    if shared.all():
+        return gaps
+    return Gaps.from_lists(gaps.shape, pix[shared], gaps.ceil[shared], gaps.floor[shared])
 
 
 def _closed_gaps(gaps):
@@ -588,6 +624,7 @@ def compute_undercut_toolpath(
     if open_undercuts not in ("cut", "solid", "air"):
         raise ValueError(f"Unknown open_undercuts mode {open_undercuts!r}.")
     depth_map, gaps = _open_to_sky(depth_map, gaps)
+    gaps = _shared_gaps(gaps)
     has_gaps = gaps.floor.size > 0
     has_targets = (has_gaps if open_undercuts == "cut"
                    else bool((gaps.floor < 1.0 - OPEN_BOTTOM_TOL).any()))
@@ -762,6 +799,21 @@ def compute_undercut_toolpath(
             u_lab, _ = label(u_crop, structure=np.ones((3, 3), bool))
             u_near = distance_transform_edt(u_lab == 0, return_distances=False,
                                             return_indices=True)
+            # Pixels that vouch for a contour point beside them: free
+            # undercut pixels, and blocked pixels where the gap takes away
+            # at least GAP_GAIN_MIN of the plunge's collision. Between a
+            # clear-sky pixel and a blocked one, g's zero contour lies
+            # outside g_sky's wherever g exceeds g_sky at the blocked one,
+            # but a gap that helps only once the tool is deep in collision
+            # (a pixel-thin overhang its head can't reach at this depth)
+            # leaves g well below zero there: the interpolation alone
+            # moves the waterline then, not room the gap gives.
+            g_c, gs_c = lev.g, lev.g_sky
+            credible = (u_crop | ((g_c < -eps) & (gs_c < -eps)
+                                  & (g_c - gs_c >= -GAP_GAIN_MIN * gs_c)))
+            if target_crop is not None:
+                credible &= target_crop > 0.0
+            credible = credible.astype(np.float64)
 
             def run_region(pts):
                 """The region most of *pts* lie in, each point taken at its
@@ -784,9 +836,12 @@ def compute_undercut_toolpath(
                     # Undercut only where the gap gives more room than a
                     # plunge: on a waterline the sky alone forms, g and
                     # g_sky are equal and sit at the threshold, where a test
-                    # of g_sky alone flips from point to point.
+                    # of g_sky alone flips from point to point. A pixel
+                    # beside the point must also vouch for the room
+                    # (credible above).
                     gs = _sample(lev.g_sky, c)
-                    in_u = (gs < -eps) & (_sample(lev.g, c) - gs > eps)
+                    in_u = ((gs < -eps) & (_sample(lev.g, c) - gs > eps)
+                            & (_sample(credible, c) > 0.0))
                     if target_crop is not None:
                         in_u &= _sample(target_crop, c) > 0.0
                     if not in_u.any():
