@@ -684,6 +684,30 @@ check("Conventional keeps the material on the left",
       cross2(tang, np.array(AXIS) - a[mid, :2]) > 0)
 
 
+print("undercut toolpath: links between levels")
+# Consecutive chains a level apart: where the straight move from one's end
+# to the next one's start stays in clear sky, the chain runs on to above
+# that start and G-code generation descends there without a retract.
+_pairs = list(zip(tp.segments, tp.segments[1:]))
+_linked = [(a, b) for a, b in _pairs
+           if abs(a[-1][0] - b[0][0]) < 1e-4 and abs(a[-1][1] - b[0][1]) < 1e-4]
+check("level changes are linked where the move stays in clear sky",
+      len(_linked) >= 3 and all(b[0][2] < a[-1][2] for a, b in _linked))
+check("a linked level change is no retract",
+      sum(1 for k, _ in tp.iter_moves(z_safe=5.0) if k == 'rapid_retract')
+      == len(_pairs) - len(_linked) + 1)
+
+
+def _move_clear(p, q, step=0.1):
+    p, q = np.asarray(p, float), np.asarray(q, float)
+    n = max(2, int(np.ceil(np.hypot(*(q[:2] - p[:2])) / step)) + 1)
+    return all(plunge_ok(*(p + (q - p) * t), tool, 0.15) for t in np.linspace(0, 1, n))
+
+
+check("a link's move and descent stay in clear sky",
+      all(_move_clear(a[-2], a[-1]) and plunge_ok(*b[0], tool, 0.15) for a, b in _linked))
+
+
 print("undercut toolpath: T-Slot and Dovetail")
 for t_tool in (Tool("T-Slot", 6.0, neck_diameter_mm=3.0, head_height_mm=1.5),
                Tool("Dovetail", 7.0, neck_diameter_mm=3.0, head_height_mm=2.0,
@@ -1132,6 +1156,33 @@ tp_2 = compute_undercut_toolpath(depth_2, gaps_2, tool_l2, 1.0, 5.0, _LH, _TS, _
 _z2 = [s[0][2] for s in tp_2.segments]
 check("two regions: cut one after the other, each top-down",
       len(_z2) > 2 and sum(b > a + 1e-9 for a, b in zip(_z2, _z2[1:])) == 1)
+# Between the regions the move rises at the chain's end to the next
+# region's top level, then runs to above its start; a move from one ledge's
+# chain to the next level's start would cross a block, so it retracts.
+_pairs_2 = list(zip(tp_2.segments, tp_2.segments[1:]))
+
+
+def _touch(a, b):
+    return abs(a[-1][0] - b[0][0]) < 1e-4 and abs(a[-1][1] - b[0][1]) < 1e-4
+
+
+def _crosses_block(a, b):
+    p, q = np.array(a[-1][:2]), np.array(b[0][:2])
+    xy = p + (q - p) * np.linspace(0.0, 1.0, 200)[:, None]
+    c = np.clip(np.rint(xy[:, 0] * _LP).astype(int), 0, _tn - 1)
+    r = np.clip(np.rint(_tn - 1 - xy[:, 1] * _LP).astype(int), 0, _tn - 1)
+    return bool((depth_2[r, c] * _LH < -max(a[-1][2], b[0][2])).any())
+
+
+_rise = [(a, b) for a, b in _pairs_2 if b[0][2] > a[0][2] + 1e-9]
+check("two regions: the move between them rises at the chain's end first",
+      len(_rise) == 1 and _touch(*_rise[0])
+      and abs(_rise[0][0][-2][2] - _rise[0][1][0][2]) < 1e-9
+      and np.hypot(_rise[0][0][-2][0] - _rise[0][0][-3][0],
+                   _rise[0][0][-2][1] - _rise[0][0][-3][1]) < 1e-9)
+_crossing = [(a, b) for a, b in _pairs_2 if _crosses_block(a, b)]
+check("a level change whose move would cross the part retracts",
+      len(_crossing) > 0 and not any(_touch(a, b) for a, b in _crossing))
 # Chains are built region by region: with Either, each region's stretches
 # at one level form one chain, although the window holds both regions.
 tp_2e = compute_undercut_toolpath(depth_2, gaps_2, tool_l2, 1.0, 5.0, _LH, _TS, _TS,

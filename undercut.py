@@ -1096,6 +1096,33 @@ def compute_undercut_toolpath(
         pts = [(float(x), float(y), z) for x, y in zip(xs, ys)]
         segments.append(_simplify_parts(pts, ch['lead'], rdp_tol, rdp_lead_tol))
 
+    # Links between chains: each chain ends and the next starts in clear sky
+    # at its own level. Where the straight move between them, at the
+    # shallower of the two levels, stays in clear sky, the chain runs on
+    # through it -- rising first at its end if the next level is shallower
+    # -- to above the next chain's start, which lies in clear sky at its own
+    # level, so G-code generation descends there straight through the air
+    # instead of retracting. Taken up to the larger of a tool width and the
+    # retract break-even length, like a link at one level.
+    for k in range(len(chains) - 1):
+        d_a = levels[chains[k]['level']]
+        d_b = levels[chains[k + 1]['level']]
+        d_t = min(d_a, d_b)
+        pe, ps = chains[k]['pts'][-1], chains[k + 1]['pts'][0]
+        move_mm = np.hypot(*(ps - pe)) / px_per_mm + (d_a - d_t) * max_depth
+        if move_mm > max(tool.diameter_mm, _retract_breakeven_mm(
+                feed_rate, feed_rapid, z_safe, d_a * max_depth)):
+            continue
+        if (_sample(sky_limit, ps)[0] < d_b - eps
+                or not _segment_free(sky_limit, pe, ps, d_t - eps)):
+            continue
+        xe, ye, _ = segments[k][-1]
+        xs, ys, _ = segments[k + 1][0]
+        z_t = -d_t * max_depth
+        if d_t < d_a:
+            segments[k].append((xe, ye, z_t))
+        segments[k].append((xs, ys, z_t))
+
     # Material the head sweeps: within its radius of every position where
     # the tool fits under an overhang, on the caller's grid.
     progress(95, "Computing reached overhangs…")
