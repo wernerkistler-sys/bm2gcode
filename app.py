@@ -1344,6 +1344,8 @@ class GCodeGeneratorApp:
             value=float(DEFAULTS['step_ramp_start_z_mm']))
         step['ramp_max_depth_mm_var']   = tk.DoubleVar(
             value=float(DEFAULTS['step_ramp_max_depth_mm']))
+        step['ramp_feed_pct_var']       = tk.DoubleVar(
+            value=float(DEFAULTS['step_ramp_feed_pct']))
         step['backoff_enabled_var']     = tk.BooleanVar(
             value=bool(int(DEFAULTS['step_backoff_enabled'])))
         step['backoff_distance_mm_var'] = tk.DoubleVar(
@@ -3052,6 +3054,7 @@ class GCodeGeneratorApp:
             'ramp_max_length_mm':  step['ramp_max_length_mm_var'].get(),
             'ramp_start_z_mm':     step['ramp_start_z_mm_var'].get(),
             'ramp_max_depth_mm':   step['ramp_max_depth_mm_var'].get(),
+            'ramp_feed_pct':       step['ramp_feed_pct_var'].get(),
             'backoff_enabled':     step['backoff_enabled_var'].get(),
             'backoff_distance_mm': step['backoff_distance_mm_var'].get(),
             'arc_rapids_enabled':  step['arc_rapids_enabled_var'].get(),
@@ -3076,6 +3079,7 @@ class GCodeGeneratorApp:
             step['ramp_max_length_mm_var'].set(settings['ramp_max_length_mm'])
             step['ramp_start_z_mm_var'].set(settings['ramp_start_z_mm'])
             step['ramp_max_depth_mm_var'].set(settings['ramp_max_depth_mm'])
+            step['ramp_feed_pct_var'].set(settings['ramp_feed_pct'])
             step['backoff_enabled_var'].set(settings['backoff_enabled'])
             step['backoff_distance_mm_var'].set(settings['backoff_distance_mm'])
             step['arc_rapids_enabled_var'].set(settings['arc_rapids_enabled'])
@@ -3210,7 +3214,8 @@ class GCodeGeneratorApp:
                              angle_deg=step['ramp_angle_deg_var'].get(),
                              max_length_mm=step['ramp_max_length_mm_var'].get(),
                              start_z_mm=step['ramp_start_z_mm_var'].get(),
-                             max_depth_mm=step['ramp_max_depth_mm_var'].get())
+                             max_depth_mm=step['ramp_max_depth_mm_var'].get(),
+                             feed_pct=step['ramp_feed_pct_var'].get())
 
     def _backoff_settings(self, step):
         return BackoffSettings(enabled=(step['backoff_enabled_var'].get()
@@ -3555,6 +3560,7 @@ class GCodeGeneratorApp:
             'ramp_max_length_mm':   step['ramp_max_length_mm_var'].get(),
             'ramp_start_z_mm':      step['ramp_start_z_mm_var'].get(),
             'ramp_max_depth_mm':    step['ramp_max_depth_mm_var'].get(),
+            'ramp_feed_pct':        step['ramp_feed_pct_var'].get(),
             'backoff_enabled':      step['backoff_enabled_var'].get(),
             'backoff_distance_mm':  step['backoff_distance_mm_var'].get(),
             'arc_rapids_enabled':   step['arc_rapids_enabled_var'].get(),
@@ -3647,6 +3653,8 @@ class GCodeGeneratorApp:
             'ramp_start_z_mm', DEFAULTS['step_ramp_start_z_mm']))
         step['ramp_max_depth_mm_var'].set(d.get(
             'ramp_max_depth_mm', DEFAULTS['step_ramp_max_depth_mm']))
+        step['ramp_feed_pct_var'].set(d.get(
+            'ramp_feed_pct', DEFAULTS['step_ramp_feed_pct']))
         step['backoff_enabled_var'].set(bool(d.get(
             'backoff_enabled', bool(int(DEFAULTS['step_backoff_enabled'])))))
         step['backoff_distance_mm_var'].set(d.get(

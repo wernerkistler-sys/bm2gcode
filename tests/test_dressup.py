@@ -253,6 +253,25 @@ for kind, pts in tp.iter_moves(z_safe=5.0, ramp=ramp_s, backoff=backoff_s, arc=a
     min_len = 1 if kind == 'rapid_traverse' else 2
     check(f"{kind} move has >= {min_len} waypoint(s)", len(pts) >= min_len)
 
+ramp_lines = [ln for ln in gcode_enabled.splitlines() if '; ramp' in ln]
+check("ramp G-code runs at the full feed by default",
+      ramp_lines and all(' F800 ' in ln for ln in ramp_lines))
+slow_ramp_s = RampSettings(enabled=True, angle_deg=30.0, max_length_mm=15.0,
+                           feed_pct=50.0)
+gcode_slow_ramp = tp.to_gcode(feed_rate=800, feed_rapid=1500, z_safe=5.0,
+                              ramp=slow_ramp_s)
+slow_ramp_lines = [ln for ln in gcode_slow_ramp.splitlines() if '; ramp' in ln]
+check("ramp G-code runs at the ramp feed percentage",
+      slow_ramp_lines and all(' F400.0 ' in ln for ln in slow_ramp_lines))
+check("cut G-code keeps the full feed with a slower ramp",
+      any(ln.startswith('G1 X') and ln.endswith(' F800')
+          for ln in gcode_slow_ramp.splitlines()))
+t_ramp = tp.get_stats(feed_rate=800, feed_rapid=1500, z_safe=5.0,
+                      ramp=ramp_s)['est_minutes']
+t_slow_ramp = tp.get_stats(feed_rate=800, feed_rapid=1500, z_safe=5.0,
+                           ramp=slow_ramp_s)['est_minutes']
+check("slower ramp feed increases the time estimate", t_slow_ramp > t_ramp)
+
 stats_disabled = tp.get_stats(feed_rate=800, feed_rapid=1500, z_safe=5.0)
 stats_enabled = tp.get_stats(feed_rate=800, feed_rapid=1500, z_safe=5.0,
                               ramp=ramp_s, backoff=backoff_s, arc=arc_s)

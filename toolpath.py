@@ -8,6 +8,14 @@ from dressup import (generate_ramp, generate_plunge_ramp, leading_plunge_end,
                      compute_backoff_path, generate_corner_arc)
 
 
+def _ramp_feed(feed_rate, ramp):
+    """The feed rate of ramp-in moves: *ramp*'s ``feed_pct`` of
+    *feed_rate*, or *feed_rate* itself at 100 % or without ramp settings."""
+    if ramp is None or ramp.feed_pct == 100.0:
+        return feed_rate
+    return round(feed_rate * ramp.feed_pct / 100.0, 1)
+
+
 def _ramp_split_z(z_target, z_from, ramp):
     """The Z where a descent from z_from to z_target hands off from a plain
     vertical plunge to the zig-zag: min(z_from, start_z, z_target + max_depth).
@@ -323,7 +331,8 @@ class ToolPath:
         Geometry (rapid/retract/plunge/ramp/back-off/arc synthesis) comes
         from :meth:`iter_moves`, so these stats always match what
         :meth:`to_gcode` actually emits. Vertical descents run at
-        *plunge_rate* when it is > 0, and the spindle spin-up dwell counts
+        *plunge_rate* when it is > 0, ramps at *ramp*'s ``feed_pct`` of
+        *feed_rate*, and the spindle spin-up dwell counts
         when *spindle_rpm* > 0, matching :meth:`to_gcode`.
         """
         cut_dist = rapid_dist = 0.0
@@ -347,10 +356,13 @@ class ToolPath:
 
         rapid_kinds = ('rapid_retract', 'rapid_traverse', 'arc')
         arc_feed_s = max(arc.feed_mm_min, 1.0) / 60.0 if arc is not None else feed_rapid_s
+        ramp_feed_s = max(_ramp_feed(feed_rate, ramp), 1.0) / 60.0
 
         for kind, pts in self.iter_moves(z_safe=z_safe, ramp=ramp, backoff=backoff, arc=arc):
             if kind == 'arc':
                 vmax = arc_feed_s
+            elif kind == 'ramp':
+                vmax = ramp_feed_s
             elif kind in rapid_kinds:
                 vmax = feed_rapid_s
             else:
@@ -421,7 +433,8 @@ class ToolPath:
         output is the plain retract/traverse/plunge behaviour.
 
         Vertical descents (plunges, and pecks inside cut segments) run at
-        *plunge_rate* when it is > 0; ramps keep *feed_rate*. When
+        *plunge_rate* when it is > 0; ramps run at the ramp settings'
+        ``feed_pct`` of *feed_rate*. When
         *spindle_rpm* > 0, an ``S`` word follows the initial safe-height
         move, then a ``G4`` dwell of *spindle_dwell_s* seconds (if > 0) so
         the spindle reaches speed before cutting.
@@ -469,6 +482,7 @@ class ToolPath:
                                 ramp, backoff, arc, plunge_rate,
                                 spindle_rpm, spindle_dwell_s)
         plunge_feed = plunge_rate if plunge_rate > 0 else feed_rate
+        ramp_feed = _ramp_feed(feed_rate, ramp)
 
         lines += [
             f"; Total motion lines: {stats['motion_count']}",
@@ -503,7 +517,7 @@ class ToolPath:
                     lines.append(f"G1 X{x:.3f} Y{y:.3f} Z{z:.3f} F{arc.feed_mm_min}  ; arc")
             elif kind == 'ramp':
                 for x, y, z in pts[1:]:
-                    lines.append(f"G1 X{x:.3f} Y{y:.3f} Z{z:.3f} F{feed_rate}  ; ramp")
+                    lines.append(f"G1 X{x:.3f} Y{y:.3f} Z{z:.3f} F{ramp_feed}  ; ramp")
             elif kind == 'plunge':
                 lines.append(f"G1 Z{pts[-1][2]:.3f} F{plunge_feed}  ; plunge")
             elif kind == 'cut':

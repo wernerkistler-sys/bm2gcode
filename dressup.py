@@ -28,6 +28,7 @@ class RampSettings:
     max_length_mm: float = 15.0
     start_z_mm: float = 0.0       # Z where the zig-zag begins (stock top); plain plunge above
     max_depth_mm: float = 0.0     # deepest descent one zig-zag covers; 0 = no limit
+    feed_pct: float = 100.0       # ramp feed rate, in % of the cutting feed rate
     max_legs: int = 20            # internal safety cap, not exposed in UI
     plunge_angle_deg: float = 75.0  # legs at least this steep count as a plunge; internal
 

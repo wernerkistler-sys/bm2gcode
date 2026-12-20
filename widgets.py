@@ -960,6 +960,11 @@ class DressUpDialog(tk.Toplevel):
                                           minval=-100.0, maxval=100.0, increment=0.5)
         self._ramp_start_z.pack(fill=tk.X, pady=2)
 
+        self._ramp_feed = LabeledEntry(du_sf, "Ramp feed rate", "% of feed",
+                                       str(settings.get('ramp_feed_pct', 100.0)),
+                                       minval=1.0, maxval=200.0, increment=5.0)
+        self._ramp_feed.pack(fill=tk.X, pady=2)
+
         ttk.Separator(du_sf).pack(fill=tk.X, pady=4)
 
         self._backoff_enabled_var = tk.BooleanVar(value=bool(settings.get('backoff_enabled', False)))
@@ -1064,6 +1069,7 @@ class DressUpDialog(tk.Toplevel):
         self._ramp_length.set_state(state)
         self._ramp_start_z.set_state(state)
         self._ramp_max_depth.set_state(state)
+        self._ramp_feed.set_state(state)
 
     def _on_backoff_toggle(self):
         on = self._backoff_enabled_var.get() and not self._sideways_only()
@@ -1089,6 +1095,7 @@ class DressUpDialog(tk.Toplevel):
             ramp_length   = float(self._ramp_length.get())
             ramp_start_z  = float(self._ramp_start_z.get())
             ramp_max_depth = float(self._ramp_max_depth.get())
+            ramp_feed_pct = float(self._ramp_feed.get())
             backoff_dist  = float(self._backoff_dist.get())
             arc_radius    = float(self._arc_radius.get())
             arc_feed      = float(self._arc_feed.get())
@@ -1121,6 +1128,11 @@ class DressUpDialog(tk.Toplevel):
         if ramp_max_depth < 0.0:
             messagebox.showerror("Invalid input",
                                  "Max ramp depth cannot be negative.",
+                                 parent=self)
+            return
+        if ramp_feed_pct <= 0.0:
+            messagebox.showerror("Invalid input",
+                                 "Ramp feed rate must be positive.",
                                  parent=self)
             return
         if backoff_dist < 0.0:
@@ -1177,6 +1189,7 @@ class DressUpDialog(tk.Toplevel):
         self._settings['ramp_max_length_mm']  = ramp_length
         self._settings['ramp_start_z_mm']     = ramp_start_z
         self._settings['ramp_max_depth_mm']   = ramp_max_depth
+        self._settings['ramp_feed_pct']       = ramp_feed_pct
         self._settings['backoff_enabled']     = self._backoff_enabled_var.get()
         self._settings['backoff_distance_mm'] = backoff_dist
         self._settings['arc_rapids_enabled']  = self._arc_enabled_var.get()
