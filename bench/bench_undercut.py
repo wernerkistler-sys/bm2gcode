@@ -13,7 +13,7 @@ from undercut import compute_undercut_toolpath
 
 ppm = float(sys.argv[1])
 mem = len(sys.argv) > 2
-tris = load_stl(os.path.join(ROOT, "umbilic-torus-3-1.stl"))
+tris = load_stl(os.path.join(ROOT, "samples", "umbilic-torus-3-1.stl"))
 x0, x1, y0, y1 = mesh_xy_bounds(tris)
 z0, z1 = mesh_z_bounds(tris)
 W_mm, H_mm, max_depth = x1 - x0, y1 - y0, z1 - z0
