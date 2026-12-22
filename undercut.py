@@ -224,37 +224,22 @@ def _open_to_sky(depth_map, gaps):
             Gaps.from_lists(gaps.shape, pix[keep], gaps.ceil[keep], gaps.floor[keep]))
 
 
-def _shared_gaps(gaps):
-    """*gaps* without those whose air no column beside them shares: a gap
-    is kept where one of its 8 neighbours has a gap overlapping it in
-    depth. A lone gap column is a feature narrower than a pixel that only
-    some pixel centres land in -- a faceted wall leaning out a hair, a
-    blade along a crease -- which the grid can't resolve, though a Lollipop's
-    rim, filling only a sliver of depth in a column at its radius, fits
-    into it. Taken as solid, it can only cost cuts, never gouge."""
-    from layers import Gaps
-    pix = gaps.pixel_index()
-    if pix.size == 0:
-        return gaps
-    H, W = gaps.shape
-    r, c = np.divmod(pix, W)
-    counts = np.diff(gaps.offsets)
-    shared = np.zeros(pix.size, bool)
-    for dr in (-1, 0, 1):
-        for dc in (-1, 0, 1):
-            if dr == 0 and dc == 0:
-                continue
-            rr, cc = r + dr, c + dc
-            inside = (rr >= 0) & (rr < H) & (cc >= 0) & (cc < W)
-            q = np.where(inside, rr * W + cc, 0)
-            for k in range(int(counts.max())):
-                has = inside & (k < counts[q])
-                j = np.where(has, gaps.offsets[q] + k, 0)
-                shared |= (has & (gaps.ceil[j] < gaps.floor)
-                           & (gaps.floor[j] > gaps.ceil))
-    if shared.all():
-        return gaps
-    return Gaps.from_lists(gaps.shape, pix[shared], gaps.ceil[shared], gaps.floor[shared])
+def prepare_gaps(depth_map, gaps, min_overhang_px=2, open_undercuts="cut"):
+    """Stage 0 of compute_undercut_toolpath, shared with the Show overhangs
+    view so it shows the air the step cuts: (depth_map, gaps) with every gap
+    that starts at its column's top merged into the sky (_open_to_sky), then
+    only the gaps kept whole that hold air a min_overhang_px x
+    min_overhang_px block of columns wide at some depth
+    (gap_opening.wide_gaps): air narrower than that at every depth, which
+    only some pixel centres land in, is taken as solid. With Open undercuts
+    other than "cut", only enclosed air is cut, so an enclosed gap must be
+    that wide among the enclosed gaps alone: a sliver of enclosed air beside
+    wide air open below is taken as solid as well."""
+    from gap_opening import wide_gaps
+    depth_map, gaps = _open_to_sky(depth_map, gaps)
+    enclosed = (None if open_undercuts == "cut"
+                else gaps.floor < 1.0 - OPEN_BOTTOM_TOL)
+    return depth_map, wide_gaps(gaps, min_overhang_px, enclosed)
 
 
 def _closed_gaps(gaps):
@@ -556,7 +541,7 @@ def compute_undercut_toolpath(
         width_mm, height_mm, origin="Bottom-Left", feed_rate=800.0,
         previous_result=None, z_safe=5.0, feed_rapid=3000.0,
         cut_direction="Climb", extra_offset_mm=0.0, open_undercuts="cut",
-        n_grey_levels=65536, progress=None, erosion_cache=None,
+        n_grey_levels=65536, min_overhang_px=2, progress=None, erosion_cache=None,
         erosion_cache_key=None, z_range=(0.0, 1.0)):
     """Plan undercut roughing and finishing at uniform depth levels.
 
@@ -584,6 +569,9 @@ def compute_undercut_toolpath(
                      this step's result (see README.md)
     z_range        : (lo, hi), normalised, 0 <= lo < hi <= 1 -- the levels
                      lie in (lo, hi], hi being the deepest one
+    min_overhang_px: a gap whose air is narrower than this many columns at
+                     every depth is taken as solid (prepare_gaps); 1 keeps
+                     every gap
 
     At each level d the tool fits at a pixel if its underside clears the
     floor below and its top (and neck) clears the ceiling above, in each
@@ -623,8 +611,7 @@ def compute_undercut_toolpath(
 
     if open_undercuts not in ("cut", "solid", "air"):
         raise ValueError(f"Unknown open_undercuts mode {open_undercuts!r}.")
-    depth_map, gaps = _open_to_sky(depth_map, gaps)
-    gaps = _shared_gaps(gaps)
+    depth_map, gaps = prepare_gaps(depth_map, gaps, min_overhang_px, open_undercuts)
     has_gaps = gaps.floor.size > 0
     has_targets = (has_gaps if open_undercuts == "cut"
                    else bool((gaps.floor < 1.0 - OPEN_BOTTOM_TOL).any()))

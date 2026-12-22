@@ -653,6 +653,47 @@ different heights with `SKY` sentinels, and random footprints with tied
 structure values. Raising the bound by 0.05 makes 67 checks fail. All test
 scripts pass.
 
+## Follow-up: overhang opening
+
+The Undercut step's Min. overhang width (stage 0, `gap_opening.py`, added
+2026-12-22) opens the gaps depth by depth by a w × w block of columns and
+keeps whole every gap that keeps any air (`wide_gaps`). Measured with
+`bench/bench_undercut.py` on the umbilic torus, against the step without it,
+same machine.
+
+**How it is bounded.** The opening works on the (ceil, floor) intervals
+themselves, never on sampled depths, so its cost follows the gap count, not
+the number of grey levels. It is separable: two erosion passes (rows, then
+columns) and two dilation passes, each a sweep over the sorted interval ends
+of w source columns. Rows go in bands with a halo of w − 1 rows; a band's
+intermediate interval lists stay within `_BAND_WORDS` (64 MB) whatever the
+canvas size (recommendations 9, 13). Each pass is a compiled parallel numba
+kernel run under `grey_morphology._numba_lock`, counting first and filling a
+preallocated output second, so there is no per-pixel Python
+(recommendations 6, 8). The numpy fallback gives identical intervals in
+smaller bands (`_NUMPY_BAND_SLOTS`).
+
+| | 10 px/mm (1.46 Mpx) | 20 px/mm (5.83 Mpx) |
+|---|---|---|
+| `open_gaps`, numba | 0.03–0.06 s | 0.24 s |
+| `open_gaps`, numpy fallback | 2.1 s | 9.9 s |
+| `open_gaps` peak | | ~35 B/px (numba), ~43 B/px (numpy) |
+| stage 0 (resampling + gaps) | | 1.9 → 2.6 s; peak 676 → 540 MB |
+| whole step | 4.7 → 4.8 s | 34.3 → 34.5 s |
+| highest stage peak | 287 → 289 B/px | 270 → 270 B/px |
+
+The stage 0 time includes loading the cached numba kernels. With Open undercuts Skip, the enclosed gaps are filtered a second time among themselves: on the 5 px/mm torus project `prepare_gaps` takes 0.085 s instead of 0.051 s; the enclosed gaps are a subset, so that pass costs at most what the first does. Afterwards
+about 36 MB (6 B/px) more stays resident while the caller still holds the
+unfiltered gaps. The highest stage peak is unchanged, so
+`STEP_PEAK_BYTES_PER_PX` for Undercut stays at 300.
+
+**Tests.** `tests/test_gap_opening.py` checks `open_gaps` against
+`scipy.ndimage.binary_opening` of every depth slice on random grids (widths
+2, 3, 4, compiled and numpy), numba against numpy interval for interval,
+many tiny bands against one, and `wide_gaps` keeping an overhang's thin top
+while dropping a one-pixel line of air, and dropping enclosed air one
+column wide beside air open below when the enclosed gaps are marked.
+
 ## Memory across the app at 100 Mpx
 
 Done on 2026-11-26 against commit `c6b8afc`, on the Linux machine of the

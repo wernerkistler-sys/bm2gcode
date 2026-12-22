@@ -71,7 +71,7 @@ from tool import Tool, UNDERCUT_PROFILES, tool_code
 from erosion_cache import ErosionCache
 import staleness
 import view_raster
-from undercut import compute_undercut_toolpath
+from undercut import compute_undercut_toolpath, prepare_gaps
 from tool_library import (ToolLibrary, cutting_for, step_values_from, sync_state,
                           update_cutting_from_step, tool_from_step, format_value,
                           STEPDOWN_FIELDS, SYNC_GEOMETRY_DIFFERS, SYNC_MODIFIED,
@@ -1463,6 +1463,14 @@ class GCodeGeneratorApp:
         step['undercut_z_increment'] = undercut_z_increment
         # (not packed initially — shown on demand by _refresh_layout)
 
+        # Air narrower than this at a depth is taken as solid: a faceted
+        # wall leaning out a hair, which only some pixel centres land in.
+        undercut_min_overhang = LabeledEntry(operation_lf, "Min. overhang width", "px",
+                                             DEFAULTS["step_undercut_min_overhang"],
+                                             minval=1, maxval=20, increment=1)
+        step['undercut_min_overhang'] = undercut_min_overhang
+        # (not packed initially — shown on demand by _refresh_layout)
+
         undercut_open_row = ttk.Frame(operation_lf)
         step['undercut_open_row'] = undercut_open_row
         ttk.Label(undercut_open_row, text="Open undercuts").pack(side=tk.LEFT)
@@ -1808,6 +1816,7 @@ class GCodeGeneratorApp:
             if family != "Undercut":
                 step['undercut_frame'].pack_forget()
                 step['undercut_z_increment'].pack_forget()
+                step['undercut_min_overhang'].pack_forget()
                 step['undercut_open_row'].pack_forget()
                 if not step['raster_offset'].winfo_manager():
                     step['raster_offset'].pack(fill=tk.X, pady=2, after=step['stepover'])
@@ -1969,7 +1978,9 @@ class GCodeGeneratorApp:
                 step['undercut_open_row'].pack(fill=tk.X, pady=2, after=step['alg_row'])
                 step['undercut_z_increment'].pack(fill=tk.X, pady=2,
                                                   after=step['undercut_open_row'])
-                step['raster_frame'].pack(fill=tk.X, after=step['undercut_z_increment'])
+                step['undercut_min_overhang'].pack(fill=tk.X, pady=2,
+                                                   after=step['undercut_z_increment'])
+                step['raster_frame'].pack(fill=tk.X, after=step['undercut_min_overhang'])
                 step['cut_dir_row'].pack(fill=tk.X, pady=2, after=step['raster_frame'])
             elif family == "Pocket":   # Pocket, V-Carving Clean-up
                 step['vcarve_frame'].pack_forget()
@@ -2099,6 +2110,15 @@ class GCodeGeneratorApp:
         cut_dir_var.trace_add("write", _refresh_layout)
         dir_var.trace_add("write", _refresh_layout)
 
+        def _on_overhang_filter_changed(*_):
+            # The Show overhangs overlay shows the gaps this step's Min.
+            # overhang width and Open undercuts mode keep.
+            if hasattr(self, '_view_menu') and self.show_overhangs_var.get():
+                self._render()
+
+        undercut_min_overhang.committed_var.trace_add("write", _on_overhang_filter_changed)
+        undercut_open_var.trace_add("write", _on_overhang_filter_changed)
+
         def _on_mask_param_changed(*_):
             if not hasattr(self, '_view_menu'):
                 return
@@ -2217,6 +2237,7 @@ class GCodeGeneratorApp:
         step['contour_lateral_tol'].set(DEFAULTS["step_contour_lateral_tol"])
         step['undercut_z_increment'].set(DEFAULTS["step_undercut_z_increment"])
         step['undercut_open_var'].set(DEFAULTS["step_undercut_open"])
+        step['undercut_min_overhang'].set(DEFAULTS["step_undercut_min_overhang"])
         step['z_range'].set(DEFAULTS["step_z_min_pct"], DEFAULTS["step_z_max_pct"], '%')
         step['tsp_2opt_var'].set(bool(int(DEFAULTS["step_tsp_2opt"])))
         step['avoid_air_var'].set(bool(int(DEFAULTS["step_avoid_air"])))
@@ -3537,6 +3558,7 @@ class GCodeGeneratorApp:
             'contour_lateral_tol':    step['contour_lateral_tol'].get(),
             'undercut_z_increment': step['undercut_z_increment'].get(),
             'undercut_open':        step['undercut_open_var'].get(),
+            'undercut_min_overhang': step['undercut_min_overhang'].get(),
             'z_range_unit':         step['z_range'].unit(),
             **self._z_range_values(step),
             'tsp_2opt':             step['tsp_2opt_var'].get(),
@@ -3619,6 +3641,8 @@ class GCodeGeneratorApp:
         undercut_open = d.get('undercut_open', DEFAULTS['step_undercut_open'])
         step['undercut_open_var'].set(undercut_open if undercut_open in UNDERCUT_OPEN_MODES
                                       else DEFAULTS['step_undercut_open'])
+        step['undercut_min_overhang'].set(d.get('undercut_min_overhang',
+                                                DEFAULTS['step_undercut_min_overhang']))
         if d.get('z_range_unit') == 'mm':
             step['z_range'].set(d.get('z_min_mm', 0.0), d.get('z_max_mm', self._max_depth_mm()),
                                 'mm')
@@ -4366,6 +4390,20 @@ class GCodeGeneratorApp:
         return z_range.fractions()
 
     @staticmethod
+    def _step_min_overhang_px(step):
+        """The Undercut step's Min. overhang width, a whole number of
+        pixels >= 1; raises _StepInputError otherwise."""
+        text = step['undercut_min_overhang'].get().strip()
+        try:
+            value = float(text)
+        except ValueError:
+            value = None
+        if value is None or value < 1 or value != int(value):
+            raise _StepInputError(f"Min. overhang width must be a whole number of "
+                                  f"pixels, at least 1 (not {text!r}).")
+        return int(value)
+
+    @staticmethod
     def _z_range_values(step):
         """The step's Z range bounds for a project file, keyed by unit."""
         z_range = step['z_range']
@@ -4560,6 +4598,7 @@ class GCodeGeneratorApp:
                 'stepover_pct':      float(step['stepover'].get()),
                 'cut_direction':     step['cut_dir_var'].get(),
                 'open_undercuts':    UNDERCUT_OPEN_MODES[step['undercut_open_var'].get()],
+                'min_overhang_px':   self._step_min_overhang_px(step),
                 # Read by _undercut_gaps off the main thread; Layer objects
                 # are plain data, so a snapshot of the list is enough.
                 'layers':            [] if light else list(self.layers),
@@ -4797,6 +4836,7 @@ class GCodeGeneratorApp:
                 cut_direction    = params['cut_direction'],
                 extra_offset_mm  = params['extra_offset_mm'],
                 open_undercuts   = params['open_undercuts'],
+                min_overhang_px  = params['min_overhang_px'],
                 z_range          = params['z_range'],
                 n_grey_levels    = n_grey_levels,
                 progress         = progress_fn,
@@ -5687,11 +5727,14 @@ class GCodeGeneratorApp:
             origin=params['origin'], background_depth=params['background_depth'])
         return layers_mod.pad_gaps(gaps, pad_y, pad_x), gap_warnings
 
-    def _overhang_masks(self, visibility, depth_map):
+    def _overhang_masks(self, visibility, depth_map, min_overhang_px, open_undercuts):
         """(closed, open_bottom) overhang masks (see layers.overhang_masks)
         of the STL sources visible under *visibility*, on *depth_map*'s
-        margin-padded grid; None without a visible STL source or when the
-        canvas fields don't parse. Cached by everything the gaps depend on."""
+        margin-padded grid, of the gaps an Undercut step with that Min.
+        overhang width and Open undercuts mode (UNDERCUT_OPEN_MODES value)
+        keeps (undercut.prepare_gaps); None without a visible
+        STL source or when the canvas fields don't parse. Cached by
+        everything the gaps depend on."""
         try:
             width_mm  = float(self.width_mm.get())
             height_mm = float(self.height_mm.get())
@@ -5720,7 +5763,8 @@ class GCodeGeneratorApp:
                params['px_per_mm_y'], params['surface'], params['origin'],
                params['margin_pad'], self.n_grey_levels,
                tuple(self._layer_gap_signature(layer) for layer in params['layers']),
-               hashlib.blake2b(np.ascontiguousarray(depth_map)).digest())
+               hashlib.blake2b(np.ascontiguousarray(depth_map)).digest(),
+               min_overhang_px, open_undercuts)
         cached = self._overhang_cache.get(key)
         if cached is not None:
             return cached
@@ -5733,12 +5777,29 @@ class GCodeGeneratorApp:
             return None
         if gaps.shape != depth_map.shape:
             return None
+        with self._busy("Finding overhangs…"):
+            _, gaps = prepare_gaps(depth_map, gaps, min_overhang_px, open_undercuts)
         tol = 0.5 / max(self.n_grey_levels - 1, 1)
         masks = layers_mod.overhang_masks(gaps, tol)
         if len(self._overhang_cache) >= 8:
             self._overhang_cache.clear()
         self._overhang_cache[key] = masks
         return masks
+
+    def _view_overhang_filter(self, step):
+        """(Min. overhang width, Open undercuts mode) the Show overhangs view
+        filters the gaps with: *step*'s if it is an Undercut step, else (or
+        for a field that doesn't parse) the defaults."""
+        width = int(DEFAULTS["step_undercut_min_overhang"])
+        mode = UNDERCUT_OPEN_MODES[DEFAULTS["step_undercut_open"]]
+        if (step is not None
+                and ALGORITHM_FAMILY[step['algorithm_var'].get()] == "Undercut"):
+            mode = UNDERCUT_OPEN_MODES.get(step['undercut_open_var'].get(), mode)
+            try:
+                width = self._step_min_overhang_px(step)
+            except _StepInputError:
+                pass
+        return width, mode
 
     @staticmethod
     def _layer_gap_signature(layer):
@@ -5782,7 +5843,8 @@ class GCodeGeneratorApp:
             return "", None
         if depth_map.shape != img.shape[:2]:
             return "", None
-        masks = self._overhang_masks(visibility, depth_map)
+        masks = self._overhang_masks(visibility, depth_map,
+                                     *self._view_overhang_filter(step))
         if masks is None:
             return "", None
         closed, open_bottom = masks

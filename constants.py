@@ -183,6 +183,7 @@ DEFAULTS = {
     "step_dovetail_angle":    "60",    # angle between the flank and the bottom face (deg)
     "step_undercut_z_increment": "1.0",  # Undercut depth spacing between levels (mm)
     "step_undercut_open": "Cut",         # key of UNDERCUT_OPEN_MODES
+    "step_undercut_min_overhang": "2",   # Undercut: air narrower than this many px is solid
     # Depth band of Raster Scan, Contour and Undercut steps (% of max depth)
     "step_z_min_pct": "0",     # cut only below this; material above counts as removed
     "step_z_max_pct": "100",   # never cut below this
