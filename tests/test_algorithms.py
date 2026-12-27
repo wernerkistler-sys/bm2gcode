@@ -2358,6 +2358,19 @@ check("flat depth map: no segments", not tp_flat.segments)
 check("plan_clearing_levels caps the band at the deepest point",
       plan_clearing_levels(np.full((5, 5), 0.42, np.float32), (0.0, 1.0), 2.0,
                            LC_MAX, 256)[-1] == np.float32(0.42))
+# The accessible surface is the tool's reach, not the terraces the levels
+# leave, so it is the one a Raster Scan with the same tool computes.
+for _name, _tool, _kw in [
+        ("end mill", lc_tool, {}),
+        ("ball", Tool(profile="Ball", diameter_mm=3.0), {}),
+        ("Z range", lc_tool, {'z_range': (0.2, 0.45)}),
+        ("Extra offset", lc_tool, {'extra_offset_mm': 0.5})]:
+    _lc_acc = _lc(lc_depth, _tool, z_increment_mm=2.0, max_step_down_mm=2.0, **_kw)
+    _ra_acc = compute_raster_toolpath(
+        lc_depth, 256, _tool, 1.2, 2.0, LC_MAX, lc_depth.shape[1] / LC_PX,
+        lc_depth.shape[0] / LC_PX, "Horizontal", progress=_noop_progress, **_kw)
+    check(f"accessible equals Raster's, {_name}",
+          np.array_equal(_lc_acc.accessible_u16, _ra_acc.accessible_u16))
 
 
 

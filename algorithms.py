@@ -4402,9 +4402,10 @@ def level_clearing_surface(depth_map, tool, px_per_mm, max_depth,
     *depth_map* with the stock-to-leave planning kernel, cached under the
     same key as Contour's, minus Extra offset (normalised).
 
-    Returns (center_depth, kernel, footprint, kernel_plan, footprint_plan):
-    the clipped erosion, the real tool's kernel (contact and result
-    simulation) and the planning kernel.
+    Returns (center_depth, accessible, kernel, footprint, footprint_plan):
+    the clipped erosion, the tool's reach (its dilation, minus Extra offset)
+    as uint16 codes (unit_map), the real tool's kernel (contact and result
+    simulation) and the planning kernel's footprint.
     """
     from grey_morphology import grey_erosion, grey_dilation
 
@@ -4419,7 +4420,7 @@ def level_clearing_surface(depth_map, tool, px_per_mm, max_depth,
 
     cached = erosion_cache.get(erosion_cache_key) if erosion_cache is not None else None
     if cached is not None and cached[0].shape == depth_map.shape:
-        center_depth = cached[0]
+        center_depth, accessible = cached
         progress(35, "Reusing achievable depth surface (same tool, unchanged)…")
     else:
         progress(10, "Computing achievable depth surface (morphological opening)…")
@@ -4435,13 +4436,16 @@ def level_clearing_surface(depth_map, tool, px_per_mm, max_depth,
         progress(35, "Achievable depth surface computed.")
         # Stored as uint16 codes and used as their decoded values, so a
         # cache hit plans exactly as this computation does.
-        center_depth = unit_map.encode(center_depth)
+        center_depth, accessible = unit_map.encode(center_depth), unit_map.encode(accessible)
         if erosion_cache is not None:
-            erosion_cache[erosion_cache_key] = (center_depth, unit_map.encode(accessible))
+            erosion_cache[erosion_cache_key] = (center_depth, accessible)
     center_depth = unit_map.decode(center_depth)
     if extra_offset_mm > 0.0:
-        center_depth = np.clip(center_depth - extra_offset_mm / max_depth, 0.0, 1.0)
-    return center_depth, kernel, footprint, kernel_plan, footprint_plan
+        off_norm = extra_offset_mm / max_depth
+        center_depth = np.clip(center_depth - off_norm, 0.0, 1.0)
+        accessible = unit_map.encode(
+            np.clip(unit_map.decode(accessible) - off_norm, 0.0, 1.0))
+    return center_depth, accessible, kernel, footprint, footprint_plan
 
 
 def plan_clearing_levels(center_depth, z_range, z_increment_mm, max_depth,
@@ -4523,12 +4527,10 @@ def compute_level_clearing_toolpath(depth_map, n_grey_levels, tool,
     material are removed (prune_air_segments), so a second step refines
     the first one's terraces and floors.
 
-    Returns a ToolPath. Its accessible surface is the tool's reach from the
-    erosion rounded down to the deepest level at or above it -- the
-    terraces this step leaves.
+    Returns a ToolPath. Its accessible surface is the tool's reach, capped
+    at the Z range's max, as in Raster Scan: the terraces this step leaves
+    show only in its result.
     """
-    from grey_morphology import grey_dilation
-
     if progress is None:
         progress = lambda pct, msg: None
     z_lo, z_hi = check_z_range(z_range)
@@ -4561,7 +4563,7 @@ def compute_level_clearing_toolpath(depth_map, n_grey_levels, tool,
            "Center":      H_mm/2}.get(origin, 0)
 
     # ── Stages 1–2 · Kernel and tool-centre surface (0–35 %) ──────────────
-    center_depth, kernel, footprint, kernel_plan, footprint_plan = level_clearing_surface(
+    center_depth, accessible, kernel, footprint, footprint_plan = level_clearing_surface(
         depth_map, tool, px_per_mm, max_depth, extra_offset_mm,
         erosion_cache, erosion_cache_key, progress)
 
@@ -4730,7 +4732,7 @@ def compute_level_clearing_toolpath(depth_map, n_grey_levels, tool,
     # removal simulation, the step's other memory peak.
     del level_data, cleared, level_map, children, pending
 
-    # ── Stage 7 · Simulate result, accessible (85–100 %) ──────────────────
+    # ── Stage 7 · Simulate result (85–100 %) ──────────────────────────────
     simplified = all_segments
 
     progress(90, "Simulating tool-swept removal surface…")
@@ -4740,20 +4742,9 @@ def compute_level_clearing_toolpath(depth_map, n_grey_levels, tool,
     result = np.maximum(
         removed, previous_result if previous_result is not None else 0.0).astype(np.float32)
 
-    # Each tool centre reaches the deepest level at or above its erosion
-    # (positions above the first level stay at most at the band's top).
-    progress(95, "Computing accessible surface…")
-    if levels:
-        eps = 0.5 / max(n_grey_levels - 1, 1)
-        lv = np.asarray(levels, dtype=np.float32)
-        n_reached = np.searchsorted(lv - eps, center_depth, side='right')
-        reached = np.where(n_reached > 0, lv[np.maximum(n_reached - 1, 0)],
-                           np.minimum(center_depth, z_lo)).astype(np.float32)
-    else:
-        reached = np.minimum(center_depth, z_lo).astype(np.float32)
-    accessible = np.clip(grey_dilation(reached, footprint=footprint_plan,
-                                       structure=-kernel_plan.astype(np.float64)),
-                         0.0, 1.0).astype(np.float32)
+    if z_hi < 1.0:
+        # A new array: the cached surface stays uncapped for other steps.
+        accessible = np.minimum(accessible, unit_map.encode(np.float32(z_hi)))
 
     toolpath = ToolPath(
         segments=simplified, result=result, accessible=accessible,

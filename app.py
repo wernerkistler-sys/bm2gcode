@@ -6039,18 +6039,11 @@ class GCodeGeneratorApp:
     def _accessible_for_step(self, idx):
         """Return the achievable depth surface (morphological opening) for step *idx*, or None.
 
-        If step *idx* has its own accessible array, returns that. Otherwise
-        (currently only a V-carve step with an empty skeleton/no moves generated)
-        falls back to the prior step's opening.
+        None until the step is computed; the previous step's surface is never
+        substituted, since it belongs to a different tool.
         """
         if 0 <= idx < len(self.toolpaths):
             tp = self.toolpaths[idx]
-            if tp is not None and tp.accessible_u16 is not None:
-                return tp.accessible
-        # Fall back to the prior step's accessible
-        prior = idx - 1
-        if 0 <= prior < len(self.toolpaths):
-            tp = self.toolpaths[prior]
             if tp is not None and tp.accessible_u16 is not None:
                 return tp.accessible
         return None
@@ -6247,6 +6240,8 @@ class GCodeGeneratorApp:
             self.ax.set_facecolor("#2b2b2b")
 
         vmin, vmax = 0.0, 1.0
+        notice = None      # text shown in place of a view that needs the step
+                           # computed first
         img_alpha = None   # per-pixel matplotlib alpha array; set only when
                            # the displayed ToolPath flags physically-removed
                            # (cut-through) pixels -- see DISPLAY_STEP_RESULT
@@ -6300,15 +6295,17 @@ class GCodeGeneratorApp:
                 mode  = DISPLAY_ORIGINAL   # fall through to original
 
         elif mode in (DISPLAY_STEP_UNACCESSIBLE, DISPLAY_PROC_MASK):
-            depth_map, _ = self._get_depth_map()
-            accessible    = self._accessible_for_step(step_idx)
-            unaccessible  = (np.clip(depth_map - accessible, 0.0, 1.0)
-                             if accessible is not None else depth_map.copy())
+            accessible = self._accessible_for_step(step_idx)
             if mode == DISPLAY_STEP_UNACCESSIBLE:
-                img   = unaccessible
-                cmap  = "hot"
-                title = f"Step Unaccessible (Step {step_idx + 1})"
+                if accessible is not None:
+                    depth_map, _ = self._get_depth_map()
+                    img   = np.clip(depth_map - accessible, 0.0, 1.0)
+                    cmap  = "hot"
+                    title = f"Step Unaccessible (Step {step_idx + 1})"
+                else:
+                    mode = DISPLAY_ORIGINAL   # fall through to original
             else:
+                depth_map, _ = self._get_depth_map()
                 step = self.steps[step_idx] if 0 <= step_idx < len(self.steps) else None
                 try:
                     params = self._gather_step_params(step) if step is not None else None
@@ -6318,20 +6315,12 @@ class GCodeGeneratorApp:
                 threshold_mm = params['threshold_mm'] if params is not None else 0.0
                 max_depth    = params['max_depth']    if params is not None else 5.0
 
-                # Cutout, Pocket (and V-Carving Clean-up, which shares
-                # Pocket's pipeline) and Level Clearing all cut against the
-                # full depth map regardless of any prior step -- none has a
-                # Process Region selector (see "Step / Operation / Cutout"/
-                # "Step / Operation / Pocket" in README.md), and their own
-                # compute_*_toolpath functions never read gating_mode at
-                # all. Mirror that here instead of reading whatever stale
-                # mode the widget still holds from a different algorithm.
-                gating_mode = "Full depth map"
-                if (ALGORITHM_FAMILY[algorithm] not in ("Cutout", "Pocket", "Level Clearing",
-                                                        "Registration Holes")
-                        and 0 <= step_idx < len(self.steps)
-                        and self.steps[step_idx].get('gating_mode_var') is not None):
-                    gating_mode = self.steps[step_idx]['gating_mode_var'].get()
+                # Only algorithms with a Process Region selector put a
+                # 'gating_mode' in their params; the others always cut
+                # against the full depth map, whatever mode the hidden
+                # selector holds.
+                gating_mode = (params.get('gating_mode', "Full depth map")
+                               if params is not None else "Full depth map")
 
                 prior_idx = step_idx - 1
                 if gating_mode == GATING_DEPTH_MAP_CHANGE:
@@ -6343,7 +6332,9 @@ class GCodeGeneratorApp:
                     else:
                         ref = depth_map.copy()
                 elif gating_mode == "Inaccessible by prior tool":
-                    ref = unaccessible  # depth_map − accessible, computed above
+                    prior_acc = self._accessible_for_step(prior_idx)
+                    ref = (np.clip(depth_map - prior_acc, 0.0, 1.0)
+                           if prior_acc is not None else depth_map.copy())
                 elif gating_mode == "Residual from prior step":
                     prior_result = (
                         self.toolpaths[prior_idx].result
@@ -6362,20 +6353,20 @@ class GCodeGeneratorApp:
                             and self.toolpaths[prior_idx].result_u16 is not None)
                         else None
                     )
-                    ref = (np.clip(accessible - prior_result, 0.0, 1.0)
-                           if (prior_result is not None and accessible is not None)
-                           else depth_map.copy())
+                    if prior_result is None:
+                        ref = depth_map.copy()
+                    elif accessible is not None:
+                        ref = np.clip(accessible - prior_result, 0.0, 1.0)
+                    else:
+                        ref = None   # needs this step's own surface
                 elif gating_mode == "Reachable inaccessible":
-                    prior_acc = (
-                        self.toolpaths[prior_idx].accessible
-                        if (0 <= prior_idx < len(self.toolpaths)
-                            and self.toolpaths[prior_idx] is not None
-                            and self.toolpaths[prior_idx].accessible_u16 is not None)
-                        else None
-                    )
-                    ref = (np.clip(accessible - prior_acc, 0.0, 1.0)
-                           if (prior_acc is not None and accessible is not None)
-                           else depth_map.copy())
+                    prior_acc = self._accessible_for_step(prior_idx)
+                    if prior_acc is None:
+                        ref = depth_map.copy()
+                    elif accessible is not None:
+                        ref = np.clip(accessible - prior_acc, 0.0, 1.0)
+                    else:
+                        ref = None   # needs this step's own surface
                 else:  # "Full depth map"
                     ref = depth_map.copy()
 
@@ -6398,6 +6389,15 @@ class GCodeGeneratorApp:
                 # happens (this is what motivated this whole rewrite).
                 if params is None:
                     mask = np.zeros_like(depth_map, dtype=bool)
+                elif (ref is None and ALGORITHM_FAMILY[algorithm] != "V-Carving"
+                      and threshold_mm <= 0.0):
+                    # A Raster Scan without a Z-threshold is ungated.
+                    mask = np.ones_like(depth_map, dtype=bool)
+                elif ref is None:
+                    mask = np.zeros_like(depth_map, dtype=bool)
+                    notice = (f"Compute Step {step_idx + 1} first:\n"
+                              f"\"{gating_mode}\" depends on what\n"
+                              f"this step's tool can reach.")
                 elif algorithm == "Cutout":
                     r_px = max(1, int(round(
                         (params['tool'].diameter_mm / 2.0 + params['cutout_extra_offset_mm'])
@@ -6540,7 +6540,8 @@ class GCodeGeneratorApp:
         shading = (self._shading_params(img, mode, step_idx)
                    if self.show_shading_var.get() else None)
 
-        self._displayed_array = img
+        # No coordinate readout for the blank canvas behind a notice.
+        self._displayed_array = img if notice is None else None
         self.ax.cla()
         self.ax.set_visible(True)
         has_holes = img_alpha is not None and np.any(img_alpha <= 0.0)
@@ -6560,6 +6561,11 @@ class GCodeGeneratorApp:
         self._overlay_toolpath_2d(img, step_idx)
         self._overlay_registration_holes(img)
         self.ax.axis("off")
+        if notice is not None:
+            self.ax.text(0.5, 0.5, notice, transform=self.ax.transAxes,
+                         ha="center", va="center", color="white", fontsize=12,
+                         bbox={'facecolor': "#2b2b2b", 'edgecolor': "none",
+                               'boxstyle': "round,pad=0.8"})
         if title:
             self.ax.set_title(title, color="white", fontsize=10, pad=6)
         self.fig.tight_layout()
