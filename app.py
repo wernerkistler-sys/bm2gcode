@@ -44,6 +44,7 @@ _LOAD_CMAP = mcolors.LinearSegmentedColormap.from_list(
 _LOAD_MAX_PCT = 150.0      # top of the cutting load scale, % of a full slot
 _ADAPTIVE_KEYS = ('adaptive_load_limit_pct', 'adaptive_wall_feed_pct',
                   'adaptive_slowdown_mm')     # see feed_schedule.FeedSettings
+_FEED_LABEL = "Feed rate (mm/min)"
 _LOAD_TRACES_KEPT = 4      # simulated load traces kept, see _load_trace
 
 from constants import (
@@ -6385,6 +6386,47 @@ class GCodeGeneratorApp:
                          f"{feed_schedule.MIN_CHIP_MM:g} mm the edge rubs")
         return text
 
+    def _programmed_feeds(self, tp, step):
+        """Feed rate (mm/min) of each of cutting_load.KINDS without
+        Adaptive feed."""
+        meta = tp.metadata
+        feed = meta['feed_rate']
+        return np.array([feed, feed * self._ramp_settings(step).feed_pct / 100.0,
+                         meta['plunge_rate'] or feed, feed])
+
+    def _add_colour_bar(self, norm, cmap, label, more=False):
+        """A colour bar beside the 3D axes; *more* marks values above it."""
+        bar = self.fig.colorbar(
+            plt.cm.ScalarMappable(norm, cmap), ax=self.ax, shrink=0.6, pad=0.08,
+            extend='max' if more else 'neither')
+        bar.set_label(label, color='#aaaaaa', fontsize=8)
+        bar.ax.tick_params(colors='#888888', labelsize=7)
+        bar.outline.set_edgecolor('#444444')
+
+    def _add_programmed_feed_lines(self, tp, step, moves):
+        """Draw *moves*, (kind, points) feed moves of a step without
+        Adaptive feed, coloured by feed rate, with a colour bar. This needs
+        no simulation. Returns a line of text naming the feeds shown."""
+        from mpl_toolkits.mplot3d.art3d import Line3DCollection
+        feeds = self._programmed_feeds(tp, step)
+        lines, kinds = [], []
+        for kind, pts in moves:
+            pts = np.asarray(pts, dtype=np.float64)
+            # Vertical descents inside a cut run at the plunge rate.
+            for code, a, b in (cutting_load.split_descents(pts) if kind == 'cut' else
+                               [(cutting_load.KINDS.index(kind), 0, len(pts) - 1)]):
+                lines.append(pts[a:b + 1])
+                kinds.append(code)
+        norm = mcolors.Normalize(0.0, float(feeds.max()))
+        cmap = _LOAD_CMAP.reversed()
+        if lines:
+            self.ax.add_collection3d(Line3DCollection(
+                lines, colors=cmap(norm(feeds[kinds])), linewidths=1.2), autolim=False)
+        self._add_colour_bar(norm, cmap, _FEED_LABEL)
+        names = ("cuts", "ramps", "plunges", "back-offs")
+        shown = [f"{feeds[k]:.0f} mm/min in {names[k]}" for k in sorted(set(kinds))]
+        return "Feed rate: " + ", ".join(shown) if shown else ""
+
     def _add_load_lines(self, tp, step, trace, schedule=None):
         """Draw *trace*'s feed moves on the 3D axes, coloured by the chosen
         quantity, with a colour bar. Follows Show cut moves / rapids and the
@@ -6415,15 +6457,13 @@ class GCodeGeneratorApp:
             label = f"Cutting load (% of a full slot {step_down:.3g} mm deep)"
             unit, what = "{:.0f} %", "Peak load"
         elif feed_view:
-            ramp = self._ramp_settings(step)
-            nominal = np.array([meta['feed_rate'], meta['feed_rate'] * ramp.feed_pct / 100.0,
-                                meta['plunge_rate'] or meta['feed_rate'], meta['feed_rate']])
+            nominal = self._programmed_feeds(tp, step)
             feed = nominal[trace.kind] * schedule.vertex_factors(trace)
             # Lines take the highest value nearby, so they are made from how
             # far the feed lies below the highest one.
             vmax = float(nominal.max())
             values = vmax - feed
-            label = "Feed rate (mm/min)"
+            label = _FEED_LABEL
             unit, what = "{:.0f} mm/min", "Lowest feed"
         else:
             values = trace.contact
@@ -6451,12 +6491,8 @@ class GCodeGeneratorApp:
             if len(peaks):
                 self.ax.scatter(*trace.points[peaks].T, s=14, depthshade=False,
                                 c=cmap(norm(values[peaks])), edgecolors='none')
-        bar = self.fig.colorbar(
-            plt.cm.ScalarMappable(norm, cmap), ax=self.ax, shrink=0.6, pad=0.08,
-            extend='max' if values.max() > vmax or vmax == _LOAD_MAX_PCT else 'neither')
-        bar.set_label(label, color='#aaaaaa', fontsize=8)
-        bar.ax.tick_params(colors='#888888', labelsize=7)
-        bar.outline.set_edgecolor('#444444')
+        self._add_colour_bar(norm, cmap, label,
+                             more=values.max() > vmax or vmax == _LOAD_MAX_PCT)
         extreme = np.min if feed_view else np.max
         peaks = [unit.format(extreme(values[part])) + where
                  for part, where in ((visible & cut, " in cuts"),
@@ -6531,21 +6567,28 @@ class GCodeGeneratorApp:
                                    alpha=alpha, label=label)
             self.ax.add_collection3d(col, autolim=False)
 
-        trace = None
+        coloured = False       # feed moves drawn by load, contact or feed rate
         if self.path_colour_var.get() != PATH_COLOUR_PLAIN:
-            idx, schedule = self.steps.index(step), None
-            if (self.path_colour_var.get() == PATH_COLOUR_FEED
-                    and self._feed_inputs(idx) is None):
-                notice = "Adaptive feed is off for this step (Dress-up…)"
+            idx = self.steps.index(step)
+            feed_view = self.path_colour_var.get() == PATH_COLOUR_FEED
+            if feed_view and self._feed_inputs(idx) is None:
+                moves = []
+                if self.show_cut_moves_var.get():
+                    moves += [('cut', p) for p in cuts]
+                if self.show_rapids_var.get():
+                    moves += [(kind, p) for kind in ('ramp', 'plunge', 'backoff')
+                              for p in buckets[kind]]
+                notice = self._add_programmed_feed_lines(toolpath, step, moves)
+                coloured = True
             else:
                 trace, notice = self._load_trace(idx)
-            if trace is not None:
-                if self.path_colour_var.get() == PATH_COLOUR_FEED:
-                    schedule, _ = self._feed_schedule(idx)
-                notice = self._add_load_lines(toolpath, step, trace, schedule)
+                if trace is not None:
+                    schedule = self._feed_schedule(idx)[0] if feed_view else None
+                    notice = self._add_load_lines(toolpath, step, trace, schedule)
+                    coloured = True
             title += f"\n{notice}"
-        if trace is not None:
-            # Muted, so that only the load stands out.
+        if coloured:
+            # Muted, so that only the colours stand out.
             if self.show_rapids_var.get():
                 add_segments(rapids + arcs, "#777777", 0.6, 0.6, 'Rapids')
         elif self.show_rapids_var.get():
@@ -6554,7 +6597,7 @@ class GCodeGeneratorApp:
             add_segments(ramps,    "#33cfff",   1.0, 1.0, 'Ramp-in')
             add_segments(backoffs, "#ffaa33",   1.5, 1.0, 'Back-off')
             add_segments(arcs,     "#cc66ff",   1.0, 1.0, 'Arc corner')
-        if trace is None and self.show_cut_moves_var.get():
+        if not coloured and self.show_cut_moves_var.get():
             add_segments(cuts,   "#61b970ff", 1.0, 1.0, 'Cut moves')
 
         # ── Axis labels & style ────────────────────────────────────────
@@ -6596,7 +6639,7 @@ class GCodeGeneratorApp:
         self.ax.view_init(elev=self._3d_elev, azim=self._3d_azim)
 
         # Legend — only if there's at least one labeled artist to show
-        if self.show_rapids_var.get() or (trace is None
+        if self.show_rapids_var.get() or (not coloured
                                           and self.show_cut_moves_var.get()):
             self.ax.legend(loc='upper left', fontsize=7,
                            facecolor='#333333', edgecolor='#555555',

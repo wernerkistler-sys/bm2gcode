@@ -238,7 +238,7 @@ def arc_lengths(pts):
     return np.concatenate(([0.0], np.cumsum(np.linalg.norm(d, axis=1))))
 
 
-def _split_descents(pts):
+def split_descents(pts):
     """Split the points of a cut into (kind, first, last) runs of vertices:
     vertical descents run at the plunge rate, so they count as plunges."""
     d = np.diff(pts, axis=0)
@@ -269,7 +269,7 @@ class _Path:
             move_lengths.append(along[-1])
             if kind == 'cut':
                 pos = np.arange(first[i], first[i] + len(pts), dtype=np.float64)
-                parts = _split_descents(pts)
+                parts = split_descents(pts)
             else:
                 at = first[i + 1] - 1 if kind == 'backoff' else first[i]
                 pos = np.full(len(pts), float(at))
