@@ -14,7 +14,8 @@ from constants import DEFAULTS
 from tool_library import ToolLibrary
 
 NUMERIC_KEYS = ('z_safe', 'feed_rapid', 'accel_mm_s2', 'spindle_dwell_s',
-                'spindle_max_rpm', 'spindle_min_rpm', 'feed_max')
+                'spindle_max_rpm', 'spindle_min_rpm', 'feed_max',
+                'deflection_mm')
 # '' stands for the built-in DEFAULT_PREAMBLE / DEFAULT_POSTAMBLE.
 TEXT_KEYS = ('preamble', 'postamble')
 KEYS = NUMERIC_KEYS + TEXT_KEYS

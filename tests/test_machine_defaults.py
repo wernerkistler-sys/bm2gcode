@@ -46,13 +46,14 @@ check("no file written", not os.path.exists(path))
 print("save / load round-trip")
 path = os.path.join(TMP, 'sub', 'machine_defaults.json')
 s = machine_defaults.builtin()
-s.update(z_safe=12.5, spindle_max_rpm=18000.0, preamble="G21\nM3 S10000",
+s.update(z_safe=12.5, deflection_mm=0.2, spindle_max_rpm=18000.0, preamble="G21\nM3 S10000",
          postamble="M5")
 s['unrelated'] = 1
 machine_defaults.save(path, s)
 d, warning = machine_defaults.load(path)
 check("no warning", warning is None)
 check("values kept", d['z_safe'] == 12.5 and d['spindle_max_rpm'] == 18000.0
+      and d['deflection_mm'] == 0.2
       and d['preamble'] == "G21\nM3 S10000" and d['postamble'] == "M5")
 check("only machine keys saved", 'unrelated' not in json.load(open(path)))
 check("no temp file left", not os.path.exists(path + '.tmp'))

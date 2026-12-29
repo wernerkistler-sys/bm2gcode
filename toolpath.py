@@ -218,10 +218,22 @@ class ToolPath:
         (near) vertical plunge of its own is ramped to that plunge's bottom,
         even when the tool is already at the segment's start.
         """
+        for _, kind, pts in self.iter_indexed_moves(segments, z_safe, ramp,
+                                                    backoff, arc):
+            yield kind, pts
+
+    def iter_indexed_moves(self, segments=None, z_safe=5.0, ramp=None, backoff=None, arc=None):
+        """:meth:`iter_moves` with each move's segment: yields
+        ``(index, kind, pts)``, where ``index`` counts the entries of
+        *segments*. A cut has its own segment's index, a back-off and the
+        climb after a segment that segment's, and the travel and descent
+        towards a segment that segment's.
+        """
         segs = segments if segments is not None else self.segments
         prev_points = None
+        prev_i = None
 
-        for points in segs:
+        for i, points in enumerate(segs):
             if not points:
                 continue
             x0, y0, z0 = points[0]
@@ -235,7 +247,7 @@ class ToolPath:
                     base = prev_points[-1]
                     bo = compute_backoff_path(prev_points, backoff)
                     if bo:
-                        yield ('backoff', [base] + bo)
+                        yield (prev_i, 'backoff', [base] + bo)
                         base = bo[-1]
                     px, py, pz = base
                     nx, ny = x0, y0
@@ -261,56 +273,60 @@ class ToolPath:
 
                     if r > 0.0:
                         retract_top = z_safe - r
-                        yield ('rapid_retract', [(px, py, pz), (px, py, retract_top)])
+                        yield (prev_i, 'rapid_retract', [(px, py, pz), (px, py, retract_top)])
                         arc_a = generate_corner_arc((px, py, z_safe), (0.0, 0.0, 1.0),
                                                      u, r, arc.n_segments)
-                        yield ('arc', [(px, py, retract_top)] + arc_a)
+                        yield (i, 'arc', [(px, py, retract_top)] + arc_a)
                         trav_start = arc_a[-1]
                     else:
-                        yield ('rapid_retract', [(px, py, pz), (px, py, z_safe)])
+                        yield (prev_i, 'rapid_retract', [(px, py, pz), (px, py, z_safe)])
                         trav_start = (px, py, z_safe)
 
                     if r > 0.0:
                         trav_end = (nx - u[0] * r, ny - u[1] * r, z_safe)
-                        yield ('rapid_traverse', [trav_start, trav_end])
+                        yield (i, 'rapid_traverse', [trav_start, trav_end])
                         arc_b = generate_corner_arc((nx, ny, z_safe), u, (0.0, 0.0, -1.0),
                                                      r, arc.n_segments)
-                        yield ('arc', [trav_end] + arc_b)
+                        yield (i, 'arc', [trav_end] + arc_b)
                         z_from = z_safe - r
                     else:
-                        yield ('rapid_traverse', [trav_start, (nx, ny, z_safe)])
+                        yield (i, 'rapid_traverse', [trav_start, (nx, ny, z_safe)])
                         z_from = z_safe
 
                     # Ramp-in only ever replaces the lower portion of the
                     # descent that _ramp_plan picks; everything above it is
                     # a plain vertical plunge.
                     split_z, ramp_pts = _ramp_plan(points, z_from, ramp)
-                    yield from _emit_plunge_ramp(x0, y0, z0, z_from, split_z, ramp_pts)
+                    for kind, pts in _emit_plunge_ramp(x0, y0, z0, z_from, split_z, ramp_pts):
+                        yield (i, kind, pts)
                 else:
                     # First move: prior machine position is unknown, so there
                     # is no direction to fillet a corner against.
-                    yield ('rapid_traverse', [(x0, y0, z_safe)])
+                    yield (i, 'rapid_traverse', [(x0, y0, z_safe)])
                     split_z, ramp_pts = _ramp_plan(points, z_safe, ramp)
-                    yield from _emit_plunge_ramp(x0, y0, z0, z_safe, split_z, ramp_pts)
+                    for kind, pts in _emit_plunge_ramp(x0, y0, z0, z_safe, split_z, ramp_pts):
+                        yield (i, kind, pts)
 
             else:
                 z_from = prev_points[-1][2]
                 split_z, ramp_pts = _ramp_plan(points, z_from, ramp)
                 if len(ramp_pts) > 1 or abs(z_from - z0) > 1e-4:
-                    yield from _emit_plunge_ramp(x0, y0, z0, z_from, split_z, ramp_pts)
+                    for kind, pts in _emit_plunge_ramp(x0, y0, z0, z_from, split_z, ramp_pts):
+                        yield (i, kind, pts)
 
             if len(points) >= 2:
-                yield ('cut', points)
+                yield (i, 'cut', points)
 
             prev_points = points
+            prev_i = i
 
         if prev_points is not None:
             base = prev_points[-1]
             bo = compute_backoff_path(prev_points, backoff)
             if bo:
-                yield ('backoff', [base] + bo)
+                yield (prev_i, 'backoff', [base] + bo)
                 base = bo[-1]
-            yield ('rapid_retract', [base, (base[0], base[1], z_safe)])
+            yield (prev_i, 'rapid_retract', [base, (base[0], base[1], z_safe)])
 
     def get_stats(self, feed_rate=800.0, feed_rapid=3000.0, z_safe=5.0,
                   accel_mm_s2=300.0, ramp=None, backoff=None, arc=None,

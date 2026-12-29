@@ -117,6 +117,7 @@ DEFAULTS = {
     "spindle_max_rpm":   "24000",   # cap for recommended spindle speeds; 0 = no limit
     "spindle_min_rpm":   "6000",    # floor for recommended spindle speeds; 0 = no limit
     "feed_max":          "2000",    # cap for recommended feed rates (mm/min); 0 = no limit
+    "deflection_mm":     "0.1",     # sideways tool deflection the Wall contact view allows for (mm)
     "preamble":          "",    # '' → use DEFAULT_PREAMBLE
     "postamble":         "",    # '' → use DEFAULT_POSTAMBLE
     # Per-layer defaults (used for every newly added layer)
@@ -226,6 +227,11 @@ DISPLAY_MODES       = [DISPLAY_STEP_3D, DISPLAY_ORIGINAL, DISPLAY_STEP_ACCESSIBL
                        DISPLAY_DIFF_RES_UNCUT, DISPLAY_DIFF_UNCUT_UNCUT,
                        DISPLAY_DIFF_DEPTH_MAP, DISPLAY_PROC_MASK]
 DISPLAY_3D_MODES    = {DISPLAY_STEP_3D}
+# What colours the feed moves in Step Path (3D), see cutting_load.py.
+PATH_COLOUR_PLAIN   = "Plain"
+PATH_COLOUR_LOAD    = "Cutting load"
+PATH_COLOUR_CONTACT = "Wall contact"
+PATH_COLOURS        = [PATH_COLOUR_PLAIN, PATH_COLOUR_LOAD, PATH_COLOUR_CONTACT]
 DISPLAY_STEP_MODES  = {DISPLAY_STEP_RES, DISPLAY_STEP_RESULT, DISPLAY_STEP_3D,
                        DISPLAY_STEP_ACCESSIBLE,
                        DISPLAY_STEP_UNACCESSIBLE, DISPLAY_PROC_MASK,

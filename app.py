@@ -37,6 +37,12 @@ _HOLE_FACECOLOR = "#d9534f"
 _OVERHANG_CLOSED_COLOR  = "#ff2bd6"
 _OVERHANG_OPEN_COLOR    = "#ffc400"
 _OVERHANG_REACHED_COLOR = "#2ea8ff"
+# Feed moves by cutting load or wall contact in Step Path (3D): inferno
+# without its darkest part, which would vanish against the background.
+_LOAD_CMAP = mcolors.LinearSegmentedColormap.from_list(
+    'load', plt.get_cmap('inferno')(np.linspace(0.3, 1.0, 256)))
+_LOAD_MAX_PCT = 150.0      # top of the cutting load scale, % of a full slot
+_LOAD_TRACES_KEPT = 4      # simulated load traces kept, see _load_trace
 
 from constants import (
     TOOL_PROFILES, RASTER_DIRECTIONS, POCKET_PATTERNS,
@@ -50,6 +56,7 @@ from constants import (
     DISPLAY_PROC_MASK,
     DISPLAY_DIFF_RES_UNCUT, DISPLAY_DIFF_UNCUT_UNCUT, DISPLAY_DIFF_DEPTH_MAP,
     DISPLAY_MODES, DISPLAY_3D_MODES, DISPLAY_STEP_MODES,
+    PATH_COLOURS, PATH_COLOUR_PLAIN, PATH_COLOUR_LOAD,
 )
 from widgets import (ProgressDialog, LabeledEntry, LabeledRangeEntry, DepthEntry,
                      SettingsDialog, DressUpDialog, ExportToolpathDialog,
@@ -77,6 +84,7 @@ from tool_library import (ToolLibrary, cutting_for, step_values_from, sync_state
                           STEPDOWN_FIELDS, SYNC_GEOMETRY_DIFFERS, SYNC_MODIFIED,
                           SYNC_MISSING, SYNC_NO_DATA)
 from dressup import RampSettings, BackoffSettings, ArcSettings, TabSettings
+import cutting_load
 import depth_units
 import layers as layers_mod
 import machine_defaults
@@ -182,6 +190,8 @@ class GCodeGeneratorApp:
         # the machine's memory (see erosion_cache.py)
         self._erosion_cache = ErosionCache()
         self._overhang_cache = {}  # see _overhang_masks
+        self._load_traces = {}     # see _load_trace
+        self._load_simulating = False   # a simulation is queued or running
 
         # Zoom / pan state (2D)
         self._pan_origin     = None
@@ -236,6 +246,7 @@ class GCodeGeneratorApp:
         self.show_reg_holes_var = tk.BooleanVar(value=True)
         self.show_shading_var   = tk.BooleanVar(value=False)
         self.show_overhangs_var = tk.BooleanVar(value=False)
+        self.path_colour_var    = tk.StringVar(value=PATH_COLOUR_PLAIN)
 
         menubar   = tk.Menu(self.root)
         file_menu = tk.Menu(menubar, tearoff=0)
@@ -346,6 +357,12 @@ class GCodeGeneratorApp:
                                         accelerator="U",
                                         variable=self.show_overhangs_var,
                                         command=self._on_display_mode_changed)
+        colour_menu = tk.Menu(self._view_menu, tearoff=0)
+        for colour in PATH_COLOURS:
+            colour_menu.add_radiobutton(
+                label=colour, variable=self.path_colour_var, value=colour,
+                command=self._on_path_colour_chosen)
+        self._view_menu.add_cascade(label="3D path colour (L)", menu=colour_menu)
         self._view_menu.add_separator()
         self._view_menu.add_command(label="Reset Zoom  (double-click)",
                                     command=self._reset_zoom_and_render)
@@ -399,6 +416,21 @@ class GCodeGeneratorApp:
         self.root.bind("<Key-h>", _make_toggle_handler(self.show_reg_holes_var))
         self.root.bind("<Key-s>", _make_toggle_handler(self.show_shading_var))
         self.root.bind("<Key-u>", _make_toggle_handler(self.show_overhangs_var))
+
+        def _next_path_colour(e):
+            if isinstance(self.root.focus_get(), (tk.Entry, ttk.Entry, tk.Text)):
+                return
+            i = PATH_COLOURS.index(self.path_colour_var.get())
+            self.path_colour_var.set(PATH_COLOURS[(i + 1) % len(PATH_COLOURS)])
+            self._on_path_colour_chosen()
+
+        self.root.bind("<Key-l>", _next_path_colour)
+
+    def _on_path_colour_chosen(self):
+        """View → 3D path colour: show the 3D path, where it applies."""
+        if self.path_colour_var.get() != PATH_COLOUR_PLAIN:
+            self.display_mode_var.set(DISPLAY_STEP_3D)
+        self._on_display_mode_changed()
 
     def _on_theme_chosen(self):
         """View → Theme: switch to the chosen mode and keep it as the
@@ -3142,9 +3174,13 @@ class GCodeGeneratorApp:
 
     @staticmethod
     def _store_cutting_metadata(tp, params):
-        """Record the step's feeds, spindle speed and library tool on its
-        computed toolpath, so stats and export use the values it was
-        computed with."""
+        """Record the step's feeds, spindle speed, tool and stock on its
+        computed toolpath, so stats, export and the load simulation use the
+        values it was computed with."""
+        tp.metadata['tool']         = params['tool']
+        tp.metadata['stock_mm']     = (params['eff_width_mm'], params['eff_height_mm'])
+        tp.metadata['origin']       = params['origin']
+        tp.metadata['max_depth_mm'] = params['max_depth']
         tp.metadata['feed_rate']   = params['feed_rate']
         tp.metadata['plunge_rate'] = params['plunge_rate']
         tp.metadata['spindle_rpm'] = params['spindle_rpm']
@@ -3861,6 +3897,7 @@ class GCodeGeneratorApp:
                 'spindle_max_rpm': self._settings['spindle_max_rpm'],
                 'spindle_min_rpm': self._settings['spindle_min_rpm'],
                 'feed_max':        self._settings['feed_max'],
+                'deflection_mm':   self._settings['deflection_mm'],
                 'preamble':    self._settings['preamble'],
                 'postamble':   self._settings['postamble'],
             },
@@ -6081,10 +6118,142 @@ class GCodeGeneratorApp:
         return sliced
 
     # ------------------------------------------------------------------ #
+    #  Cutting load along the path (see cutting_load.py)
+    # ------------------------------------------------------------------ #
+    def _load_trace(self, idx):
+        """(LoadTrace, None) of the computed step at *idx*, or (None, why
+        there is none). A missing trace is simulated once Tk is idle, and
+        the view then drawn again. The last few are kept, by everything
+        they depend on."""
+        step, tp = self.steps[idx], self.toolpaths[idx]
+        if tp.metadata['tool'].profile in UNDERCUT_PROFILES:
+            return None, "Not available for Undercut steps"
+        prior = None
+        if tp.prior_serial is not None:
+            prior = self.toolpaths[idx - 1] if idx > 0 else None
+            if prior is None or prior.compute_serial != tp.prior_serial:
+                return None, "Earlier step changed: recompute this step first"
+        args = {'delta_mm': self._settings['deflection_mm'],
+                'z_safe':   self._settings['z_safe'],
+                'ramp':     self._ramp_settings(step),
+                'backoff':  self._backoff_settings(step),
+                'arc':      self._arc_settings(step)}
+        key = (tp.compute_serial, repr(args))
+        if key in self._load_traces:
+            trace = self._load_traces[key] = self._load_traces.pop(key)
+            return trace, None if trace is not None else "No feed moves"
+        if not self._load_simulating:
+            self._load_simulating = True
+            self.root.after_idle(lambda: self._simulate_load(idx, tp, prior, key, args))
+        return None, "Simulating…"
+
+    def _simulate_load(self, idx, tp, prior, key, args):
+        """Simulate the load along *tp* on a worker thread and draw the view
+        again. Cancelling or an error switches the path colour to Plain."""
+        dlg = ProgressDialog(self.root, title=f"Simulating Step {idx + 1} Cutting Load")
+        meta = tp.metadata
+
+        def _finish(trace=None, error=None, cancelled=False):
+            self._load_simulating = False
+            if error is not None or cancelled:
+                self.path_colour_var.set(PATH_COLOUR_PLAIN)
+            else:
+                self._load_traces[key] = trace
+                while len(self._load_traces) > _LOAD_TRACES_KEPT:
+                    del self._load_traces[next(iter(self._load_traces))]
+            if error is not None:
+                dlg.close(f"Error: {error}", keep_open=True)
+                messagebox.showerror("Simulation error", str(error))
+            else:
+                dlg.close("Cancelled." if cancelled else "Completed.", dismiss=True)
+            self._render()
+
+        def _worker():
+            try:
+                trace = cutting_load.simulate_load(
+                    tp, meta['tool'], meta['stock_mm'], meta['origin'],
+                    meta['max_depth_mm'],
+                    prior_codes=prior.result_u16 if prior is not None else None,
+                    prior_alpha=prior.alpha_u16 if prior is not None else None,
+                    progress=dlg.report, make_room=self._erosion_cache.make_room,
+                    **args)
+            except ProgressDialog.Cancelled:
+                self.root.after(0, lambda: _finish(cancelled=True))
+            except Exception as exc:
+                self.root.after(0, lambda e=exc: _finish(error=e))
+            else:
+                self.root.after(0, lambda: _finish(trace))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _add_load_lines(self, tp, step, trace):
+        """Draw *trace*'s feed moves on the 3D axes, coloured by the chosen
+        quantity, with a colour bar. Follows Show cut moves / rapids and the
+        From/To scales. Returns a line of text naming the highest
+        values."""
+        from mpl_toolkits.mplot3d.art3d import Line3DCollection
+        meta = tp.metadata
+        cut = trace.kind == cutting_load.CUT
+        visible = np.zeros(len(cut), dtype=bool)
+        if self.show_cut_moves_var.get():
+            visible |= cut
+        if self.show_rapids_var.get():
+            visible |= ~cut
+        n_points = sum(len(pts) for pts in tp.segments)
+        lo = round(n_points * self.toolpath_from_var.get() / 100.0)
+        hi = round(n_points * self.toolpath_scale_var.get() / 100.0)
+        visible &= (trace.position >= lo) & (trace.position <= hi - 1)
+
+        if self.path_colour_var.get() == PATH_COLOUR_LOAD:
+            ramp = self._ramp_settings(step)
+            step_down = cutting_load.reference_step_down(meta, trace.max_depth_of_cut)
+            values = cutting_load.load_percent(
+                trace, meta['tool'], step_down, meta['feed_rate'], meta['plunge_rate'],
+                ramp.feed_pct)
+            vmax = _LOAD_MAX_PCT
+            label = f"Cutting load (% of a full slot {step_down:.3g} mm deep)"
+            unit, what = "{:.0f} %", "Peak load"
+        else:
+            values = trace.contact
+            # Scaled to the cuts: a plunge has a wall all around it.
+            vmax = max(float(values[cut].max()) if cut.any() else 0.0, 1e-6)
+            label = f"Wall contact (mm³ at {trace.delta_mm:.2g} mm deflection)"
+            unit, what = "{:.2g} mm³", "Largest wall contact"
+
+        lines, line_values = cutting_load.colour_runs(trace, values, vmax, visible=visible)
+        norm = mcolors.Normalize(0.0, vmax)
+        if lines:
+            order = np.argsort(line_values, kind='stable')     # highest on top
+            self.ax.add_collection3d(Line3DCollection(
+                [lines[i] for i in order], colors=_LOAD_CMAP(norm(line_values[order])),
+                linewidths=1.2), autolim=False)
+        if self.path_colour_var.get() != PATH_COLOUR_LOAD:
+            # Where the path runs into a wall, too short to see as a line.
+            step_down = cutting_load.reference_step_down(meta, trace.max_depth_of_cut)
+            peaks = cutting_load.contact_jumps(trace, meta['tool'], step_down)
+            peaks = peaks[visible[peaks]]
+            if len(peaks):
+                self.ax.scatter(*trace.points[peaks].T, s=14, depthshade=False,
+                                c=_LOAD_CMAP(norm(values[peaks])), edgecolors='none')
+        bar = self.fig.colorbar(
+            plt.cm.ScalarMappable(norm, _LOAD_CMAP), ax=self.ax, shrink=0.6, pad=0.08,
+            extend='max' if values.max() > vmax or vmax == _LOAD_MAX_PCT else 'neither')
+        bar.set_label(label, color='#aaaaaa', fontsize=8)
+        bar.ax.tick_params(colors='#888888', labelsize=7)
+        bar.outline.set_edgecolor('#444444')
+        peaks = [unit.format(values[part].max()) + where
+                 for part, where in ((visible & cut, " in cuts"),
+                                     (visible & ~cut, " in ramps and plunges"))
+                 if part.any()]
+        return f"{what}: {', '.join(peaks)}" if peaks else ""
+
+    # ------------------------------------------------------------------ #
     #  3D rendering
     # ------------------------------------------------------------------ #
     def _render_3d(self, toolpath, title, step):
-        """Render the depth-map surface and G-code tool path in 3D."""
+        """Render the G-code tool path in 3D, its feed moves coloured by
+        kind or, with a path colour chosen, by cutting load or wall
+        contact."""
         from mpl_toolkits.mplot3d import Axes3D          # noqa: F401
 
         z_safe  = self._settings['z_safe']
@@ -6145,13 +6314,23 @@ class GCodeGeneratorApp:
                                    alpha=alpha, label=label)
             self.ax.add_collection3d(col, autolim=False)
 
-        if self.show_rapids_var.get():
+        trace = None
+        if self.path_colour_var.get() != PATH_COLOUR_PLAIN:
+            trace, notice = self._load_trace(self.steps.index(step))
+            if trace is not None:
+                notice = self._add_load_lines(toolpath, step, trace)
+            title += f"\n{notice}"
+        if trace is not None:
+            # Muted, so that only the load stands out.
+            if self.show_rapids_var.get():
+                add_segments(rapids + arcs, "#777777", 0.6, 0.6, 'Rapids')
+        elif self.show_rapids_var.get():
             add_segments(rapids,   "#ff0000",   1.0, 1.0, 'Rapids')
             add_segments(plunges,  "#3399ff",   1.0, 1.0, 'Plunges')
             add_segments(ramps,    "#33cfff",   1.0, 1.0, 'Ramp-in')
             add_segments(backoffs, "#ffaa33",   1.5, 1.0, 'Back-off')
             add_segments(arcs,     "#cc66ff",   1.0, 1.0, 'Arc corner')
-        if self.show_cut_moves_var.get():
+        if trace is None and self.show_cut_moves_var.get():
             add_segments(cuts,   "#61b970ff", 1.0, 1.0, 'Cut moves')
 
         # ── Axis labels & style ────────────────────────────────────────
@@ -6193,7 +6372,8 @@ class GCodeGeneratorApp:
         self.ax.view_init(elev=self._3d_elev, azim=self._3d_azim)
 
         # Legend — only if there's at least one labeled artist to show
-        if self.show_rapids_var.get() or self.show_cut_moves_var.get():
+        if self.show_rapids_var.get() or (trace is None
+                                          and self.show_cut_moves_var.get()):
             self.ax.legend(loc='upper left', fontsize=7,
                            facecolor='#333333', edgecolor='#555555',
                            labelcolor='white')

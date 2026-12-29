@@ -837,6 +837,25 @@ Recommendations 9–12 together should bring this project from about 15.6 GB
 held to roughly 2–3 GB, and its peak to roughly half (*estimated*, not
 measured).
 
+## Cutting load simulation
+
+Measured on 2026-12-29 (Linux, 12 threads, numba installed; the kernel is
+serial) with `bench/bench_cutting_load.py`: a Level Clearing step with a 6 mm
+End Mill, 50 % stepover and 2 mm levels. Peak is `tracemalloc`'s, for the
+simulation alone.
+
+| Stock | Canvas | Feed moves | Simulation grid | Time | Map | Peak | Trace kept |
+|---|---|---|---|---|---|---|---|
+| 200×150 mm | 10 px/mm | 22 m | 20 px/mm, 12 Mpx | 7 s | 24 MB | 50 MB | 2.6 MB |
+| 400×300 mm | 5 px/mm | 88 m | 20 px/mm, 48 Mpx | 26 s | 96 MB | 132 MB | 10.3 MB |
+
+The time follows path length × px/mm × tool footprint, not the canvas size.
+The map is uint16: in a prototype, float32 took twice the memory and 0.97 s
+instead of 0.56 s, for a load that differed by less than 0.01 of 10 mm². It
+is capped at 100 Mpx (200 MB) unless the canvas itself is larger, and freed
+when the simulation ends. An End Mill's contact check visits only the band
+around the tool and takes about a sixth of the time.
+
 ## Recommendations
 
 Ordered by expected payoff.

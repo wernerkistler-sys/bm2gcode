@@ -83,6 +83,7 @@ class ProgressDialog(tk.Toplevel):
         self._q          = queue.Queue()
         self._cancelled  = False   # set by Cancel button, read by worker via report()
         self._keep_open  = False   # set by close(keep_open=True)
+        self._dismiss    = False   # set by close(dismiss=True)
         self._started    = time.monotonic()
         self._auto_close_var = tk.BooleanVar(value=ProgressDialog._auto_close)
 
@@ -152,13 +153,15 @@ class ProgressDialog(tk.Toplevel):
         pct = max(0.0, min(100.0, float(pct)))
         self._q.put((pct, message))
 
-    def close(self, final_message: str = "Completed.", keep_open: bool = False):
+    def close(self, final_message: str = "Completed.", keep_open: bool = False,
+              dismiss: bool = False):
         """Signal that computation has finished.  Appends ``final_message``
         and the time elapsed since the dialog opened to the log, disables
         Cancel, and enables Close.  The dialog is destroyed right away if
-        "Close automatically" is checked and ``keep_open`` is false;
-        otherwise the user closes it with Close."""
+        "Close automatically" is checked and ``keep_open`` is false, or if
+        ``dismiss`` is true; otherwise the user closes it with Close."""
         self._keep_open = keep_open
+        self._dismiss = dismiss
         self._q.put(None)           # sentinel: computation done
         self._q.put((100.0, final_message))
         elapsed = format_elapsed(time.monotonic() - self._started)
@@ -210,7 +213,8 @@ class ProgressDialog(tk.Toplevel):
                     self._close_btn.config(state=tk.NORMAL)
         except queue.Empty:
             pass
-        if done and self._auto_close_var.get() and not self._keep_open:
+        if done and (self._dismiss
+                     or (self._auto_close_var.get() and not self._keep_open)):
             self._on_close()
         elif not done:
             try:
@@ -674,7 +678,7 @@ def _fmt_time(minutes):
 class SettingsDialog(tk.Toplevel):
     """Modal dialog for editing global G-code settings (z_safe, feed_rapid,
     acceleration, spindle spin-up dwell, spindle speed range, max feed rate,
-    preamble, postamble).  Modifies *settings* dict in-place on OK.
+    tool deflection, preamble, postamble).  Modifies *settings* dict in-place on OK.
 
     *defaults* holds the user-wide default machine settings: Save as Default
     writes the dialog's values to *defaults_path* and into *defaults*, Use
@@ -734,6 +738,11 @@ class SettingsDialog(tk.Toplevel):
                                       str(settings.get('feed_max', 5000.0)),
                                       minval=0.0, maxval=100000.0, increment=100.0)
         self._feed_max.pack(fill=tk.X, pady=2)
+
+        self._deflection = LabeledEntry(mf, "Tool deflection (Wall contact view only)", "mm",
+                                        str(settings.get('deflection_mm', 0.1)),
+                                        minval=0.01, maxval=2.0, increment=0.05)
+        self._deflection.pack(fill=tk.X, pady=2)
 
         # ── G-code preamble ───────────────────────────────────────────
         pre_sf = SectionFrame(outer, "G-code Preamble")
@@ -826,11 +835,12 @@ class SettingsDialog(tk.Toplevel):
             max_rpm     = float(self._max_rpm.get())
             min_rpm     = float(self._min_rpm.get())
             feed_max    = float(self._feed_max.get())
+            deflection  = float(self._deflection.get())
         except ValueError:
             messagebox.showerror("Invalid input",
                                  "Safe height, rapid feed, max acceleration, "
-                                 "spindle spin-up dwell, spindle speeds and max "
-                                 "feed rate must be numbers.",
+                                 "spindle spin-up dwell, spindle speeds, max "
+                                 "feed rate and tool deflection must be numbers.",
                                  parent=self)
             return None
 
@@ -852,6 +862,7 @@ class SettingsDialog(tk.Toplevel):
             'spindle_max_rpm': max(0.0, max_rpm),
             'spindle_min_rpm': max(0.0, min_rpm),
             'feed_max':        max(0.0, feed_max),
+            'deflection_mm':   min(2.0, max(0.01, deflection)),
             'preamble':        preamble,
             'postamble':       postamble,
         }
@@ -881,6 +892,7 @@ class SettingsDialog(tk.Toplevel):
         self._max_rpm.set(str(d['spindle_max_rpm']))
         self._min_rpm.set(str(d['spindle_min_rpm']))
         self._feed_max.set(str(d['feed_max']))
+        self._deflection.set(str(d['deflection_mm']))
         self._pre_text.delete('1.0', tk.END)
         self._pre_text.insert('1.0', d['preamble'] or self._default_preamble())
         self._post_text.delete('1.0', tk.END)

@@ -480,6 +480,7 @@ Adding an STL as an additional source (via a source tab's **Add Source** button,
 | Max spindle speed | Highest speed your spindle runs, in RPM. The Tool Library's [cutting recommendations](#cutting-recommendations) never suggest a faster spindle speed. 0 = no limit. |
 | Min spindle speed | Lowest speed your spindle runs reliably, in RPM; below it a router spindle has little torque. [Cutting recommendations](#cutting-recommendations) never suggest a slower spindle speed. 0 = no limit. |
 | Max feed rate | Highest cutting feed your machine moves at, in mm/min. [Cutting recommendations](#cutting-recommendations) never suggest a faster feed. 0 = no limit. |
+| Tool deflection | How far the tool may bend sideways, in mm (default 0.1). Used only by the [Wall contact](#cutting-load-simulation) path colour: material within this distance of the tool counts as contact. |
 | G-code Preamble | G-code inserted before the cutting program (spindle start, dwell, etc.). |
 | G-code Postamble | G-code inserted after cutting (spindle stop, return to home, etc.). |
 
@@ -573,6 +574,14 @@ The 2D modes draw at the screen's own resolution, whatever the canvas size: zoom
 - **Blue** — reached: the part of either kind that the computed Undercut steps up to the displayed step reach. It is a top-down outline: the head radius around every position where the tool fits under an overhang at some level, so a blue pixel may still hold uncut air at another depth.
 
 The first time the overlay is shown for an STL source, its mesh is read for the surface crossings, which can take a moment for a large mesh.
+
+**3D path colour** (**L** steps through the choices) sets what the colour of the feed moves means in Step Path (3D):
+
+- **Plain** — the kind of move (cut, plunge, ramp-in, back-off).
+- **Cutting load** — how much material the tool removes per mm of travel, in % of a full tool-width slot at the step's step-down (for Level Clearing, its largest level spacing; without a step-down, the deepest cut found, which the colour bar names). A 50 % stepover reads about 50 %; corners, first passes and narrowing regions read higher. Ramps and plunges count at their own feed.
+- **Wall contact** — how much of the material standing around it the tool would touch if it bent sideways by the Tool deflection set in [Settings](#file-menu), in mm³. It is steady along a wall, grows with the wall's height, and peaks where the tool runs into the end of a slot, which Cutting load doesn't show. A dot marks where a cut runs into a wall, such as a slot end or a tight inside corner, at any depth: contact at least doubles within 1 mm of path, then halves again within 3 mm or the cut ends. It must also reach three times the contact of a straight wall of the same height, and at least that of a straight wall one step-down high, so following a wall gives no dots.
+
+The first time a step is shown this way, its path is simulated; the title then gives the highest values. Show cut moves, Show rapids and the From/To scales apply as usual. Not available for Undercut steps, or while an earlier step has been recomputed since. Neither changes the G-code. See [Cutting load simulation](#cutting-load-simulation).
 
 **Theme** switches the window between **Dark** (the default) and **Light**. The choice is a user-wide preference, kept in `appearance.json` next to the tool library. It needs the optional `sv-ttk` package; without it the menu is disabled and the light `clam` theme is used. The view itself keeps its dark background in either theme.
 
@@ -916,6 +925,16 @@ Extracts the empirical depth distribution of the accessibility map and places co
 #### Medial axis / Voronoi skeleton
 
 The medial axis (`skimage.morphology.medial_axis`) is the set of centres of all maximal inscribed circles in the mask — the standard definition of a shape's skeleton. Its ties are broken in a fixed order, so the same mask always gives the same skeleton and the same toolpath. The Voronoi variant builds the Voronoi diagram of the mask boundary contours and discards ridges with a small opening angle (those arise from closely-spaced same-side boundary points and are not genuine centrelines). The result is geometrically smoother for curved or flowing features.
+
+#### Cutting load simulation
+
+The 3D path colours Cutting load and Wall contact come from moving the tool along the feed moves (cuts, ramp-ins, plunges, back-offs, exactly as the G-code has them) over a height map of the material.
+
+1. **Material map.** The map starts as the previous step's result, or as uncut stock. It has its own grid: a whole multiple of the canvas resolution that gives the tool radius at least 15 pixels and the deflection at least 2, covering the path only. Above 100 megapixels or 150 pixels per tool radius the grid gets coarser, and the deflection is raised to 2 pixels; the colour bar shows the value used. Tool positions are not rounded to pixels.
+2. **Load.** At steps of one pixel the tool's shape is subtracted from the map. The volume removed per mm of travel is a cross-section in mm². It equals R · Σ a_p · cos α · Δα over the engaged part of the circumference, the usual proxy for cutting force. It is averaged over a third of the tool radius, because single pixels are noisy.
+3. **Wall contact.** At each position, the volume that a tool widened by the deflection would cut out of the material around it is added up. The material just ahead is about to be cut and is no wall, so this is measured once the tool has moved on by √((R + δ)² − R²), about 0.8 mm for a 6 mm tool and 0.1 mm deflection: the distance after which it has cleared everything in front of the widened tool on a straight path. What still stands is a wall at that moment, even if the step removes it later: the side walls, the uncut strip beside a pass, or the wall a path stops at or turns away from.
+
+Limits: the tool itself is taken as rigid, so Wall contact shows where bending would matter, not how much force results. Chip packing, chatter and flute length are not modelled. Walls left by the previous step are accurate to about one canvas pixel. A plunge has a wall all around it, so its contact can exceed the colour scale, which follows the cuts. Ball and V-Bit tools always touch the groove they cut, so their contact never falls to zero. A plunge loads the tool along its axis and compares only roughly with a sideways cut.
 
 #### G-code generation
 
