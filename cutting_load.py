@@ -80,6 +80,16 @@ class LoadTrace:
     # First vertex of every stretch: moves that follow each other without a
     # rapid between them. Holds N as its last entry.
     stretches: np.ndarray
+    # Where each polyline lies in the output of ToolPath.iter_indexed_moves:
+    # the move's number there and the path length from that move's start to
+    # the polyline's (a cut with vertical descents gives several). Its
+    # records are evenly spaced; move_vertex is its first vertex and holds N
+    # as its last entry.
+    move_index: np.ndarray
+    move_start: np.ndarray    # mm
+    move_vertex: np.ndarray
+    # Path length of every move iter_indexed_moves yields, 0 for rapids.
+    move_lengths: np.ndarray
     max_depth_of_cut: float   # deepest material removed at one position, mm
     delta_mm: float           # the delta used, see Grid
     px_per_mm: float
@@ -222,6 +232,12 @@ def _run_kernel(*args):
 
 # ── Path ──────────────────────────────────────────────────────────────────
 
+def arc_lengths(pts):
+    """Path length (mm) from the first of *pts* to each of them."""
+    d = np.diff(np.asarray(pts, dtype=np.float64), axis=0)
+    return np.concatenate(([0.0], np.cumsum(np.linalg.norm(d, axis=1))))
+
+
 def _split_descents(pts):
     """Split the points of a cut into (kind, first, last) runs of vertices:
     vertical descents run at the plunge rate, so they count as plunges."""
@@ -240,13 +256,17 @@ class _Path:
     def __init__(self, toolpath, z_safe, ramp, backoff, arc):
         first = np.concatenate(([0], np.cumsum([len(s) for s in toolpath.segments])))
         verts, positions, kinds, new_stretch = [], [], [], []
+        move_index, move_start, move_lengths = [], [], []
         end = None
-        for i, kind, pts in toolpath.iter_indexed_moves(
-                z_safe=z_safe, ramp=ramp, backoff=backoff, arc=arc):
+        for number, (i, kind, pts) in enumerate(toolpath.iter_indexed_moves(
+                z_safe=z_safe, ramp=ramp, backoff=backoff, arc=arc)):
             if kind not in KINDS or len(pts) < 2:
+                move_lengths.append(0.0)
                 end = None
                 continue
             pts = np.asarray(pts, dtype=np.float64)
+            along = arc_lengths(pts)
+            move_lengths.append(along[-1])
             if kind == 'cut':
                 pos = np.arange(first[i], first[i] + len(pts), dtype=np.float64)
                 parts = _split_descents(pts)
@@ -261,6 +281,8 @@ class _Path:
                 verts.append(v)
                 positions.append(pos[a:b + 1])
                 kinds.append(code)
+                move_index.append(number)
+                move_start.append(along[a])
                 new_stretch.append(end is None or not np.allclose(end, v[0], atol=1e-3))
                 end = v[-1]
         self.n_moves = len(verts)
@@ -270,6 +292,9 @@ class _Path:
         V = np.concatenate(verts)
         pos = np.concatenate(positions)
         self.kinds = np.array(kinds, dtype=np.uint8)
+        self.move_index = np.array(move_index)
+        self.move_start = np.array(move_start)
+        self.move_lengths = np.array(move_lengths)
         self.new_stretch = np.array(new_stretch)
         move = np.repeat(np.arange(self.n_moves), n_verts)
         self.starts = V[np.concatenate(([0], np.cumsum(n_verts)[:-1]))]
@@ -536,6 +561,9 @@ def simulate_load(toolpath, tool, stock_mm, origin, max_depth_mm,
         kind=np.repeat(path.kinds, path.n_rec + 1),
         position=np.insert(end_pos, first, path.start_pos),
         stretches=np.append(vert0[path.new_stretch], n_rec + path.n_moves),
+        move_index=path.move_index, move_start=path.move_start,
+        move_vertex=np.append(vert0, n_rec + path.n_moves),
+        move_lengths=path.move_lengths,
         max_depth_of_cut=deepest_cut / codes_per_mm,
         delta_mm=grid.delta_mm, px_per_mm=grid.px)
     progress(100, "Cutting load simulated.")

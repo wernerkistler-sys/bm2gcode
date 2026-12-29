@@ -203,6 +203,10 @@ DEFAULTS = {
     "step_arc_rapids_enabled":  "0",
     "step_arc_radius_mm":       "3.0",
     "step_arc_feed_mm_min":     "1200.0",
+    "step_adaptive_feed_enabled":    "0",
+    "step_adaptive_load_limit_pct":  "75.0",   # % of a full slot; 0 = no limit
+    "step_adaptive_wall_feed_pct":   "40.0",   # % of the feed at wall hits; 100 = no change
+    "step_adaptive_slowdown_mm":     "2.0",    # reduced feed starts this far before a wall hit
     "step_tab_enabled":                 "0",
     "step_tab_count":                   "4",
     "step_tab_width_mm":                "5.0",
@@ -231,7 +235,9 @@ DISPLAY_3D_MODES    = {DISPLAY_STEP_3D}
 PATH_COLOUR_PLAIN   = "Plain"
 PATH_COLOUR_LOAD    = "Cutting load"
 PATH_COLOUR_CONTACT = "Wall contact"
-PATH_COLOURS        = [PATH_COLOUR_PLAIN, PATH_COLOUR_LOAD, PATH_COLOUR_CONTACT]
+PATH_COLOUR_FEED    = "Feed rate"
+PATH_COLOURS        = [PATH_COLOUR_PLAIN, PATH_COLOUR_LOAD, PATH_COLOUR_CONTACT,
+                       PATH_COLOUR_FEED]
 DISPLAY_STEP_MODES  = {DISPLAY_STEP_RES, DISPLAY_STEP_RESULT, DISPLAY_STEP_3D,
                        DISPLAY_STEP_ACCESSIBLE,
                        DISPLAY_STEP_UNACCESSIBLE, DISPLAY_PROC_MASK,

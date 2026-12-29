@@ -170,6 +170,23 @@ tracemalloc.stop()
 print(f"       {peak / 1e6:.1f} MB for a map of {grid_bytes[0] / 1e6:.1f} MB")
 check("one map plus bounded buffers", peak < grid_bytes[0] + 12e6)
 
+print("link to the moves")
+linked = path([(10, 10, -1), (30, 10, -1), (30, 10, -3), (30, 30, -3)],
+              [(40, 40, -2), (50, 40, -2), (50, 45, -2)])
+link_ramp = RampSettings(enabled=True, angle_deg=10.0, max_length_mm=15.0)
+tr = simulate(linked, ramp=link_ramp)
+moves = list(linked.iter_indexed_moves(ramp=link_ramp))
+check("a length for every move, 0 for rapids", len(tr.move_lengths) == len(moves) and all(
+    abs(n - (CL.arc_lengths(p)[-1] if k in CL.KINDS else 0.0)) < 1e-9
+    for n, (_, k, p) in zip(tr.move_lengths, moves)))
+ok = len(set(tr.move_index.tolist())) < len(tr.move_index)      # the split descent
+for n, start, a in zip(tr.move_index, tr.move_start, tr.move_vertex):
+    p = np.array(moves[n][2])
+    along = CL.arc_lengths(p)
+    ok &= np.allclose([np.interp(start, along, p[:, i]) for i in range(3)],
+                      tr.points[a], atol=1e-3)
+check("polylines start where the link says", ok)
+
 print("numpy kernel")
 for tool in (EM, Tool("Ball", 6.0)):
     tp = path(line(17, -4, 4, 0, -2), line(17, -4, 4, 3, -3))

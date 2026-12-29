@@ -856,6 +856,12 @@ is capped at 100 Mpx (200 MB) unless the canvas itself is larger, and freed
 when the simulation ends. An End Mill's contact check visits only the band
 around the tool and takes about a sixth of the time.
 
+Adaptive feed (`feed_schedule.py`) adds next to nothing to the simulation it
+needs. For the same kind of step on 200×150 mm (22 m of path, 90 000 records,
+698 wall hits): 0.02 s to build the schedule, 42 kB to keep it, and 8 200
+instead of 5 700 lines of G-code. With the default settings the estimated run
+time rises from 32.2 to 36.6 min.
+
 ## Recommendations
 
 Ordered by expected payoff.

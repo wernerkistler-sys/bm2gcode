@@ -914,7 +914,7 @@ class SettingsDialog(tk.Toplevel):
 
 class DressUpDialog(tk.Toplevel):
     """Modal dialog for editing one step's tool path dress-ups (ramp-in,
-    back-off, arc-rounded rapid corners, and tabs). Modifies *settings*
+    back-off, arc-rounded rapid corners, adaptive feed, and tabs). Modifies *settings*
     dict in-place on OK.
 
     *z_safe* is only used to validate the arc radius against the machine's
@@ -943,7 +943,13 @@ class DressUpDialog(tk.Toplevel):
         outer = ttk.Frame(self, padding=16)
         outer.pack(fill=tk.BOTH, expand=True)
 
-        du_sf = SectionFrame(outer, "Tool Path Dress-Up")
+        columns = ttk.Frame(outer)
+        columns.pack(fill=tk.BOTH, expand=True)
+        left, right = ttk.Frame(columns), ttk.Frame(columns)
+        left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
+        right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        du_sf = SectionFrame(left, "Tool Path Dress-Up")
         du_sf.pack(fill=tk.X, pady=(0, 8))
 
         self._ramp_enabled_var = tk.BooleanVar(value=bool(settings.get('ramp_in_enabled', False)))
@@ -1007,37 +1013,66 @@ class DressUpDialog(tk.Toplevel):
                                       minval=1.0, maxval=30000.0, increment=100.0)
         self._arc_feed.pack(fill=tk.X, pady=2)
 
-        ttk.Separator(du_sf).pack(fill=tk.X, pady=4)
+        # ── Right column ──────────────────────────────────────────────
+        af_sf = SectionFrame(right, "Adaptive Feed")
+        af_sf.pack(fill=tk.X, pady=(0, 8))
+        self._feed_enabled_var = tk.BooleanVar(
+            value=bool(settings.get('adaptive_feed_enabled', False)))
+        self._feed_checkbutton = ttk.Checkbutton(
+            af_sf, text="Slow down at high load and wall hits",
+            variable=self._feed_enabled_var, command=self._on_feed_toggle)
+        self._feed_checkbutton.pack(anchor=tk.W, pady=2)
+
+        self._load_limit = LabeledEntry(af_sf, "Load limit (0 = off)", "% of slot",
+                                        str(settings.get('adaptive_load_limit_pct', 75.0)),
+                                        minval=0.0, maxval=500.0, increment=5.0)
+        self._load_limit.pack(fill=tk.X, pady=2)
+
+        self._wall_feed = LabeledEntry(af_sf, "Feed at wall hits (100 = off)", "% of feed",
+                                       str(settings.get('adaptive_wall_feed_pct', 40.0)),
+                                       minval=5.0, maxval=100.0, increment=5.0)
+        self._wall_feed.pack(fill=tk.X, pady=2)
+
+        self._slowdown = LabeledEntry(af_sf, "Slow-down distance", "mm",
+                                      str(settings.get('adaptive_slowdown_mm', 2.0)),
+                                      minval=0.0, maxval=50.0, increment=0.5)
+        self._slowdown.pack(fill=tk.X, pady=2)
+        ttk.Label(af_sf, text="View → 3D path colour → Feed rate shows the result.",
+                  style="Muted.TLabel", wraplength=340, justify=tk.LEFT
+                  ).pack(fill=tk.X, pady=(4, 0))
+
+        tab_sf = SectionFrame(right, "Tabs")
+        tab_sf.pack(fill=tk.X, pady=(0, 8))
 
         self._tab_enabled_var = tk.BooleanVar(value=bool(settings.get('tab_enabled', False)))
         self._tab_checkbutton = ttk.Checkbutton(
-            du_sf, text="Leave tabs (uncut bridges)",
+            tab_sf, text="Leave tabs (uncut bridges)",
             variable=self._tab_enabled_var,
             command=self._on_tab_toggle)
         self._tab_checkbutton.pack(anchor=tk.W, pady=2)
 
-        self._tab_count = LabeledEntry(du_sf, "Tab count", "",
+        self._tab_count = LabeledEntry(tab_sf, "Tab count", "",
                                        str(settings.get('tab_count', 4)),
                                        minval=1, maxval=50, increment=1)
         self._tab_count.pack(fill=tk.X, pady=2)
 
-        self._tab_width = LabeledEntry(du_sf, "Tab width", "mm",
+        self._tab_width = LabeledEntry(tab_sf, "Tab width", "mm",
                                        str(settings.get('tab_width_mm', 5.0)),
                                        minval=0.5, maxval=200.0, increment=0.5)
         self._tab_width.pack(fill=tk.X, pady=2)
 
         self._tab_height = LabeledEntry(
-            du_sf, "Tab height", "mm",
+            tab_sf, "Tab height", "mm",
             str(settings.get('tab_height_mm', 1.0)),
             minval=0.1, maxval=50.0, increment=0.1)
         self._tab_height.pack(fill=tk.X, pady=2)
 
-        self._tab_phase = LabeledEntry(du_sf, "Phase", "%",
+        self._tab_phase = LabeledEntry(tab_sf, "Phase", "%",
                                        str(settings.get('tab_phase_pct', 0.0)),
                                        minval=0.0, maxval=100.0, increment=1.0)
         self._tab_phase.pack(fill=tk.X, pady=2)
 
-        self._tab_angle = LabeledEntry(du_sf, "Tab angle", "deg",
+        self._tab_angle = LabeledEntry(tab_sf, "Tab angle", "deg",
                                        str(settings.get('tab_angle_deg', 60.0)),
                                        minval=5.0, maxval=90.0, increment=5.0)
         self._tab_angle.pack(fill=tk.X, pady=2)
@@ -1045,15 +1080,18 @@ class DressUpDialog(tk.Toplevel):
         self._on_ramp_toggle()
         self._on_backoff_toggle()
         self._on_arc_toggle()
+        self._on_feed_toggle()
         self._on_tab_toggle()
         if self._algorithm is not None and self._algorithm != "Cutout":
             self._tab_checkbutton.config(state=tk.DISABLED)
         if self._sideways_only():
             self._ramp_checkbutton.config(state=tk.DISABLED)
             self._backoff_checkbutton.config(state=tk.DISABLED)
+            self._feed_checkbutton.config(state=tk.DISABLED)
             ttk.Label(du_sf, text="Ramp-in and back-off are not used by Undercut: "
                                   "both move sideways at cutting depth, which "
-                                  "under an overhang could hit the part.",
+                                  "under an overhang could hit the part. "
+                                  "Adaptive feed can't simulate its cuts.",
                       style="Muted.TLabel", wraplength=380, justify=tk.LEFT
                       ).pack(fill=tk.X, pady=(4, 0))
 
@@ -1092,6 +1130,13 @@ class DressUpDialog(tk.Toplevel):
         self._arc_radius.set_state(state)
         self._arc_feed.set_state(state)
 
+    def _on_feed_toggle(self):
+        on = self._feed_enabled_var.get() and not self._sideways_only()
+        state = tk.NORMAL if on else tk.DISABLED
+        self._load_limit.set_state(state)
+        self._wall_feed.set_state(state)
+        self._slowdown.set_state(state)
+
     def _on_tab_toggle(self):
         applicable = self._algorithm is None or self._algorithm == "Cutout"
         state = tk.NORMAL if (applicable and self._tab_enabled_var.get()) else tk.DISABLED
@@ -1111,6 +1156,9 @@ class DressUpDialog(tk.Toplevel):
             backoff_dist  = float(self._backoff_dist.get())
             arc_radius    = float(self._arc_radius.get())
             arc_feed      = float(self._arc_feed.get())
+            load_limit    = float(self._load_limit.get())
+            wall_feed     = float(self._wall_feed.get())
+            slowdown      = float(self._slowdown.get())
             tab_count     = int(float(self._tab_count.get()))
             tab_width     = float(self._tab_width.get())
             tab_height    = float(self._tab_height.get())
@@ -1145,6 +1193,16 @@ class DressUpDialog(tk.Toplevel):
         if ramp_feed_pct <= 0.0:
             messagebox.showerror("Invalid input",
                                  "Ramp feed rate must be positive.",
+                                 parent=self)
+            return
+        if load_limit < 0.0 or slowdown < 0.0:
+            messagebox.showerror("Invalid input",
+                                 "Load limit and slow-down distance cannot be negative.",
+                                 parent=self)
+            return
+        if not (1.0 <= wall_feed <= 100.0):
+            messagebox.showerror("Invalid input",
+                                 "Feed at wall hits must be between 1 and 100 percent.",
                                  parent=self)
             return
         if backoff_dist < 0.0:
@@ -1207,6 +1265,10 @@ class DressUpDialog(tk.Toplevel):
         self._settings['arc_rapids_enabled']  = self._arc_enabled_var.get()
         self._settings['arc_radius_mm']       = arc_radius
         self._settings['arc_feed_mm_min']     = arc_feed
+        self._settings['adaptive_feed_enabled']   = self._feed_enabled_var.get()
+        self._settings['adaptive_load_limit_pct'] = load_limit
+        self._settings['adaptive_wall_feed_pct']  = wall_feed
+        self._settings['adaptive_slowdown_mm']    = slowdown
         self._settings['tab_enabled']    = self._tab_enabled_var.get()
         self._settings['tab_count']      = tab_count
         self._settings['tab_width_mm']   = tab_width

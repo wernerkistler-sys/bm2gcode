@@ -328,9 +328,27 @@ class ToolPath:
                 base = bo[-1]
             yield (prev_i, 'rapid_retract', [base, (base[0], base[1], z_safe)])
 
+    def _iter_fed_moves(self, feeds, z_safe, ramp, backoff, arc):
+        """:meth:`iter_moves` with the feed schedule *feeds* (a
+        ``feed_schedule.FeedSchedule`` or None) applied: yields
+        ``(kind, pts, factors)``, where ``factors`` holds the share of the
+        move's own feed rate that each edge of ``pts`` runs at, or is None
+        for the full feed. Edges are split where the feed changes. Raises
+        ValueError when *feeds* belongs to other moves."""
+        number = -1
+        for number, (_, kind, pts) in enumerate(self.iter_indexed_moves(
+                z_safe=z_safe, ramp=ramp, backoff=backoff, arc=arc)):
+            factors = None
+            if feeds is not None:
+                pts, factors = feeds.apply(number, kind, pts)
+            yield kind, pts, factors
+        if feeds is not None:
+            feeds.check_count(number + 1)
+
     def get_stats(self, feed_rate=800.0, feed_rapid=3000.0, z_safe=5.0,
                   accel_mm_s2=300.0, ramp=None, backoff=None, arc=None,
-                  plunge_rate=0.0, spindle_rpm=0.0, spindle_dwell_s=0.0):
+                  plunge_rate=0.0, spindle_rpm=0.0, spindle_dwell_s=0.0,
+                  feeds=None):
         """Compute statistics from the path segments.
 
         ``est_minutes`` models a trapezoidal (or triangular, for motions too
@@ -349,7 +367,8 @@ class ToolPath:
         :meth:`to_gcode` actually emits. Vertical descents run at
         *plunge_rate* when it is > 0, ramps at *ramp*'s ``feed_pct`` of
         *feed_rate*, and the spindle spin-up dwell counts
-        when *spindle_rpm* > 0, matching :meth:`to_gcode`.
+        when *spindle_rpm* > 0, matching :meth:`to_gcode`. *feeds* is an
+        optional feed schedule, see :meth:`to_gcode`.
         """
         cut_dist = rapid_dist = 0.0
         motion_count = 0
@@ -374,7 +393,7 @@ class ToolPath:
         arc_feed_s = max(arc.feed_mm_min, 1.0) / 60.0 if arc is not None else feed_rapid_s
         ramp_feed_s = max(_ramp_feed(feed_rate, ramp), 1.0) / 60.0
 
-        for kind, pts in self.iter_moves(z_safe=z_safe, ramp=ramp, backoff=backoff, arc=arc):
+        for kind, pts, factors in self._iter_fed_moves(feeds, z_safe, ramp, backoff, arc):
             if kind == 'arc':
                 vmax = arc_feed_s
             elif kind == 'ramp':
@@ -393,7 +412,7 @@ class ToolPath:
                 if kind in ('plunge', 'cut') and _is_vertical_descent(p0, p1):
                     add_motion(p0, p1, plunge_s)
                 else:
-                    add_motion(p0, p1, vmax)
+                    add_motion(p0, p1, vmax if factors is None else vmax * factors[i])
                 motion_count += 1
 
         # Junction (corner) velocities: the machine starts and ends the
@@ -435,7 +454,8 @@ class ToolPath:
 
     def to_gcode(self, feed_rate=800.0, feed_rapid=3000.0, z_safe=5.0,
                  accel_mm_s2=300.0, ramp=None, backoff=None, arc=None,
-                 plunge_rate=0.0, spindle_rpm=0.0, spindle_dwell_s=0.0):
+                 plunge_rate=0.0, spindle_rpm=0.0, spindle_dwell_s=0.0,
+                 feeds=None):
         """Generate G-code string for the motion segments.
 
         The output is self-contained: it starts with a move to z_safe and ends
@@ -454,6 +474,10 @@ class ToolPath:
         *spindle_rpm* > 0, an ``S`` word follows the initial safe-height
         move, then a ``G4`` dwell of *spindle_dwell_s* seconds (if > 0) so
         the spindle reaches speed before cutting.
+
+        *feeds* is an optional ``feed_schedule.FeedSchedule`` that lowers
+        the feed along cuts, ramps and back-offs. It must have been built
+        for the same z_safe, ramp, backoff and arc; ValueError otherwise.
         """
 
         def fmt_time(minutes):
@@ -496,7 +520,7 @@ class ToolPath:
 
         stats = self.get_stats(feed_rate, feed_rapid, z_safe, accel_mm_s2,
                                 ramp, backoff, arc, plunge_rate,
-                                spindle_rpm, spindle_dwell_s)
+                                spindle_rpm, spindle_dwell_s, feeds)
         plunge_feed = plunge_rate if plunge_rate > 0 else feed_rate
         ramp_feed = _ramp_feed(feed_rate, ramp)
 
@@ -509,6 +533,8 @@ class ToolPath:
         ]
         if plunge_rate > 0:
             lines.append(f"; Plunge rate: {plunge_rate:.0f} mm/min")
+        if feeds is not None:
+            lines.append(f"; Adaptive feed: {feeds.describe()}")
         lines.append("")
 
         # Explicit safe-height move at the start — body is self-contained and
@@ -519,26 +545,34 @@ class ToolPath:
             if spindle_dwell_s > 0:
                 lines.append(f"G4 P{spindle_dwell_s:g}  ; wait for spindle to reach speed")
 
-        for kind, pts in self.iter_moves(z_safe=z_safe, ramp=ramp, backoff=backoff, arc=arc):
+        def scaled(feed, factors, i):
+            if factors is None or factors[i] == 1.0:
+                return feed
+            return round(feed * factors[i], 1)
+
+        for kind, pts, factors in self._iter_fed_moves(feeds, z_safe, ramp, backoff, arc):
             if kind == 'rapid_retract':
                 lines.append(f"G0 Z{pts[-1][2]:.3f}  ; retract")
             elif kind == 'rapid_traverse':
                 x, y, _ = pts[-1]
                 lines.append(f"G0 X{x:.3f} Y{y:.3f}  ; rapid to span start")
             elif kind == 'backoff':
-                for x, y, z in pts[1:]:
-                    lines.append(f"G1 X{x:.3f} Y{y:.3f} Z{z:.3f} F{feed_rate}  ; back off before retract")
+                for i, (x, y, z) in enumerate(pts[1:]):
+                    lines.append(f"G1 X{x:.3f} Y{y:.3f} Z{z:.3f} "
+                                 f"F{scaled(feed_rate, factors, i)}  ; back off before retract")
             elif kind == 'arc':
                 for x, y, z in pts[1:]:
                     lines.append(f"G1 X{x:.3f} Y{y:.3f} Z{z:.3f} F{arc.feed_mm_min}  ; arc")
             elif kind == 'ramp':
-                for x, y, z in pts[1:]:
-                    lines.append(f"G1 X{x:.3f} Y{y:.3f} Z{z:.3f} F{ramp_feed}  ; ramp")
+                for i, (x, y, z) in enumerate(pts[1:]):
+                    lines.append(f"G1 X{x:.3f} Y{y:.3f} Z{z:.3f} "
+                                 f"F{scaled(ramp_feed, factors, i)}  ; ramp")
             elif kind == 'plunge':
                 lines.append(f"G1 Z{pts[-1][2]:.3f} F{plunge_feed}  ; plunge")
             elif kind == 'cut':
-                for p0, (x, y, z) in zip(pts, pts[1:]):
-                    f = plunge_feed if _is_vertical_descent(p0, (x, y, z)) else feed_rate
+                for i, (p0, (x, y, z)) in enumerate(zip(pts, pts[1:])):
+                    f = (plunge_feed if _is_vertical_descent(p0, (x, y, z))
+                         else scaled(feed_rate, factors, i))
                     lines.append(f"G1 X{x:.3f} Y{y:.3f} Z{z:.3f} F{f}")
 
         return "\n".join(lines)

@@ -42,6 +42,8 @@ _OVERHANG_REACHED_COLOR = "#2ea8ff"
 _LOAD_CMAP = mcolors.LinearSegmentedColormap.from_list(
     'load', plt.get_cmap('inferno')(np.linspace(0.3, 1.0, 256)))
 _LOAD_MAX_PCT = 150.0      # top of the cutting load scale, % of a full slot
+_ADAPTIVE_KEYS = ('adaptive_load_limit_pct', 'adaptive_wall_feed_pct',
+                  'adaptive_slowdown_mm')     # see feed_schedule.FeedSettings
 _LOAD_TRACES_KEPT = 4      # simulated load traces kept, see _load_trace
 
 from constants import (
@@ -56,7 +58,7 @@ from constants import (
     DISPLAY_PROC_MASK,
     DISPLAY_DIFF_RES_UNCUT, DISPLAY_DIFF_UNCUT_UNCUT, DISPLAY_DIFF_DEPTH_MAP,
     DISPLAY_MODES, DISPLAY_3D_MODES, DISPLAY_STEP_MODES,
-    PATH_COLOURS, PATH_COLOUR_PLAIN, PATH_COLOUR_LOAD,
+    PATH_COLOURS, PATH_COLOUR_PLAIN, PATH_COLOUR_LOAD, PATH_COLOUR_FEED,
 )
 from widgets import (ProgressDialog, LabeledEntry, LabeledRangeEntry, DepthEntry,
                      SettingsDialog, DressUpDialog, ExportToolpathDialog,
@@ -85,6 +87,8 @@ from tool_library import (ToolLibrary, cutting_for, step_values_from, sync_state
                           SYNC_MISSING, SYNC_NO_DATA)
 from dressup import RampSettings, BackoffSettings, ArcSettings, TabSettings
 import cutting_load
+import feed_schedule
+from feed_schedule import FeedSettings
 import depth_units
 import layers as layers_mod
 import machine_defaults
@@ -191,6 +195,7 @@ class GCodeGeneratorApp:
         self._erosion_cache = ErosionCache()
         self._overhang_cache = {}  # see _overhang_masks
         self._load_traces = {}     # see _load_trace
+        self._feed_schedules = {}  # see _feed_schedule
         self._load_simulating = False   # a simulation is queued or running
 
         # Zoom / pan state (2D)
@@ -1388,6 +1393,10 @@ class GCodeGeneratorApp:
             value=float(DEFAULTS['step_arc_radius_mm']))
         step['arc_feed_mm_min_var']     = tk.DoubleVar(
             value=float(DEFAULTS['step_arc_feed_mm_min']))
+        step['adaptive_feed_enabled_var'] = tk.BooleanVar(
+            value=bool(int(DEFAULTS['step_adaptive_feed_enabled'])))
+        for key in _ADAPTIVE_KEYS:
+            step[f'{key}_var'] = tk.DoubleVar(value=float(DEFAULTS[f'step_{key}']))
         step['tab_enabled_var']         = tk.BooleanVar(
             value=bool(int(DEFAULTS['step_tab_enabled'])))
         step['tab_count_var']           = tk.IntVar(
@@ -3097,6 +3106,8 @@ class GCodeGeneratorApp:
         dlg = SettingsDialog(self.root, self._settings, self._machine_defaults,
                              self._machine_defaults_path)
         if dlg.confirmed:
+            # Before the view, which else starts a simulation of its own.
+            self._ensure_feed_schedules(range(len(self.steps)))
             self._refresh_stats_and_view()
 
     def _open_dressup(self, step):
@@ -3113,6 +3124,8 @@ class GCodeGeneratorApp:
             'arc_rapids_enabled':  step['arc_rapids_enabled_var'].get(),
             'arc_radius_mm':       step['arc_radius_mm_var'].get(),
             'arc_feed_mm_min':     step['arc_feed_mm_min_var'].get(),
+            'adaptive_feed_enabled': step['adaptive_feed_enabled_var'].get(),
+            **{key: step[f'{key}_var'].get() for key in _ADAPTIVE_KEYS},
             'tab_enabled':         step['tab_enabled_var'].get(),
             'tab_count':           step['tab_count_var'].get(),
             'tab_width_mm':        step['tab_width_mm_var'].get(),
@@ -3138,6 +3151,8 @@ class GCodeGeneratorApp:
             step['arc_rapids_enabled_var'].set(settings['arc_rapids_enabled'])
             step['arc_radius_mm_var'].set(settings['arc_radius_mm'])
             step['arc_feed_mm_min_var'].set(settings['arc_feed_mm_min'])
+            for key in ('adaptive_feed_enabled', *_ADAPTIVE_KEYS):
+                step[f'{key}_var'].set(settings[key])
             step['tab_enabled_var'].set(settings['tab_enabled'])
             step['tab_count_var'].set(settings['tab_count'])
             step['tab_width_mm_var'].set(settings['tab_width_mm'])
@@ -3157,6 +3172,8 @@ class GCodeGeneratorApp:
                     and new_tab_values != old_tab_values and already_computed):
                 self._compute_step(step)
             else:
+                # Before the view, which else starts a simulation of its own.
+                self._ensure_feed_schedules([idx])
                 self._refresh_stats_and_view()
 
     def _refresh_stats_and_view(self):
@@ -3191,6 +3208,7 @@ class GCodeGeneratorApp:
         """Set a computed step's info line (motion count / est. time),
         using its own dress-up settings and the feeds stored on *tp*."""
         feed_rate = tp.metadata.get('feed_rate', 800.0)
+        schedule, reason = self._feed_schedule(idx)
         stats = tp.get_stats(
             feed_rate       = feed_rate,
             feed_rapid      = self._settings['feed_rapid'],
@@ -3202,10 +3220,12 @@ class GCodeGeneratorApp:
             plunge_rate     = tp.metadata.get('plunge_rate', 0.0),
             spindle_rpm     = tp.metadata.get('spindle_rpm', 0.0),
             spindle_dwell_s = self._settings['spindle_dwell_s'],
+            feeds           = schedule,
         )
         text = (f"{stats['motion_count']} motion lines\n"
                 f"Est. time: {_fmt_time(stats['est_minutes'])}"
                 f" @ {feed_rate:.0f} mm/min")
+        text += self._feed_info(idx, schedule, reason)
         for warning in tp.metadata.get('warnings', ()):
             text += f"\n⚠ {warning}"
         step['_info_stats'] = text
@@ -3624,6 +3644,8 @@ class GCodeGeneratorApp:
             'arc_rapids_enabled':   step['arc_rapids_enabled_var'].get(),
             'arc_radius_mm':        step['arc_radius_mm_var'].get(),
             'arc_feed_mm_min':      step['arc_feed_mm_min_var'].get(),
+            'adaptive_feed_enabled': step['adaptive_feed_enabled_var'].get(),
+            **{key: step[f'{key}_var'].get() for key in _ADAPTIVE_KEYS},
             'tab_enabled':          step['tab_enabled_var'].get(),
             'tab_count':            step['tab_count_var'].get(),
             'tab_width_mm':         step['tab_width_mm_var'].get(),
@@ -3725,6 +3747,10 @@ class GCodeGeneratorApp:
             'arc_radius_mm', DEFAULTS['step_arc_radius_mm']))
         step['arc_feed_mm_min_var'].set(d.get(
             'arc_feed_mm_min', DEFAULTS['step_arc_feed_mm_min']))
+        step['adaptive_feed_enabled_var'].set(bool(d.get(
+            'adaptive_feed_enabled', bool(int(DEFAULTS['step_adaptive_feed_enabled'])))))
+        for key in _ADAPTIVE_KEYS:
+            step[f'{key}_var'].set(d.get(key, DEFAULTS[f'step_{key}']))
         step['tab_enabled_var'].set(bool(d.get(
             'tab_enabled', bool(int(DEFAULTS['step_tab_enabled'])))))
         step['tab_count_var'].set(d.get(
@@ -5267,6 +5293,7 @@ class GCodeGeneratorApp:
                 if not self.show_cut_moves_var.get():
                     self.show_cut_moves_var.set(True)
                 self._reset_toolpath_scale()
+                self._ensure_feed_schedules(indices)
                 self._on_display_mode_changed()
 
             self.root.after(0, _all_done)
@@ -5353,10 +5380,30 @@ class GCodeGeneratorApp:
             if not proceed:
                 return
 
+        self._ensure_feed_schedules(
+            indices, then=lambda: self._write_export(
+                indices, dlg.suggested_stem, z_safe, feed_rapid, accel_mm_s2,
+                preamble, postamble))
+
+    def _write_export(self, indices, suggested_stem, z_safe, feed_rapid,
+                      accel_mm_s2, preamble, postamble):
+        """Ask for a file and write the steps at *indices* to it. Steps whose
+        Adaptive feed can't be applied are only written after a warning."""
+        feeds = {i: self._feed_schedule(i) for i in indices}
+        missing = [f"Step {i + 1}: {reason}" for i, (_, reason) in feeds.items()
+                   if reason is not None]
+        if missing and not messagebox.askokcancel(
+                "Adaptive feed not applied",
+                "These steps would run at full feed everywhere, also where "
+                "Adaptive feed should slow the tool down:\n"
+                + "\n".join(missing) + "\n\nExport anyway?",
+                icon=messagebox.WARNING, default=messagebox.CANCEL):
+            return
+
         path = filedialog.asksaveasfilename(
             title="Export Toolpath",
             defaultextension=".nc",
-            initialfile=dlg.suggested_stem,
+            initialfile=suggested_stem,
             filetypes=[("G-code", "*.nc *.gcode *.tap"), ("All files", "*.*")],
         )
         if not path:
@@ -5381,7 +5428,8 @@ class GCodeGeneratorApp:
                                            arc=self._arc_settings(step),
                                            plunge_rate=tp.metadata.get('plunge_rate', 0.0),
                                            spindle_rpm=emit_rpm,
-                                           spindle_dwell_s=self._settings['spindle_dwell_s']))
+                                           spindle_dwell_s=self._settings['spindle_dwell_s'],
+                                           feeds=feeds[idx][0]))
 
             project = (os.path.basename(self._project_path)
                        if self._project_path else "Untitled (not saved)")
@@ -6120,12 +6168,21 @@ class GCodeGeneratorApp:
     # ------------------------------------------------------------------ #
     #  Cutting load along the path (see cutting_load.py)
     # ------------------------------------------------------------------ #
-    def _load_trace(self, idx):
-        """(LoadTrace, None) of the computed step at *idx*, or (None, why
-        there is none). A missing trace is simulated once Tk is idle, and
-        the view then drawn again. The last few are kept, by everything
-        they depend on."""
+    def _load_inputs(self, idx):
+        """(key, args) of the load simulation of the computed step at *idx*:
+        everything its LoadTrace depends on, and simulate_load's settings."""
         step, tp = self.steps[idx], self.toolpaths[idx]
+        args = {'delta_mm': self._settings['deflection_mm'],
+                'z_safe':   self._settings['z_safe'],
+                'ramp':     self._ramp_settings(step),
+                'backoff':  self._backoff_settings(step),
+                'arc':      self._arc_settings(step)}
+        return (tp.compute_serial, repr(args)), args
+
+    def _load_job(self, idx):
+        """(job, None) to simulate the computed step at *idx* with
+        _simulate_loads, or (None, why it can't be)."""
+        tp = self.toolpaths[idx]
         if tp.metadata['tool'].profile in UNDERCUT_PROFILES:
             return None, "Not available for Undercut steps"
         prior = None
@@ -6133,66 +6190,210 @@ class GCodeGeneratorApp:
             prior = self.toolpaths[idx - 1] if idx > 0 else None
             if prior is None or prior.compute_serial != tp.prior_serial:
                 return None, "Earlier step changed: recompute this step first"
-        args = {'delta_mm': self._settings['deflection_mm'],
-                'z_safe':   self._settings['z_safe'],
-                'ramp':     self._ramp_settings(step),
-                'backoff':  self._backoff_settings(step),
-                'arc':      self._arc_settings(step)}
-        key = (tp.compute_serial, repr(args))
+        key, args = self._load_inputs(idx)
+        return (idx, tp, prior, key, args, self._feed_inputs(idx)), None
+
+    def _load_trace(self, idx):
+        """(LoadTrace, None) of the computed step at *idx*, or (None, why
+        there is none). A missing trace is simulated once Tk is idle, and
+        the view then drawn again. The last few are kept, by everything
+        they depend on."""
+        key, _ = self._load_inputs(idx)
         if key in self._load_traces:
             trace = self._load_traces[key] = self._load_traces.pop(key)
             return trace, None if trace is not None else "No feed moves"
+        job, reason = self._load_job(idx)
+        if job is None:
+            return None, reason
         if not self._load_simulating:
             self._load_simulating = True
-            self.root.after_idle(lambda: self._simulate_load(idx, tp, prior, key, args))
+
+            def done(ok):
+                if not ok:
+                    self.path_colour_var.set(PATH_COLOUR_PLAIN)
+                self._render()
+            self.root.after_idle(lambda: self._simulate_loads([job], done))
         return None, "Simulating…"
 
-    def _simulate_load(self, idx, tp, prior, key, args):
-        """Simulate the load along *tp* on a worker thread and draw the view
-        again. Cancelling or an error switches the path colour to Plain."""
-        dlg = ProgressDialog(self.root, title=f"Simulating Step {idx + 1} Cutting Load")
-        meta = tp.metadata
+    def _simulate_loads(self, jobs, done):
+        """Simulate the load of every one of *jobs* (see _load_job) on a
+        worker thread, build the feed schedules of those with Adaptive feed
+        and update their info lines, then call *done(ok)* on the main
+        thread; ok is False after Cancel or an error. What was finished by
+        then is kept."""
+        n = len(jobs)
+        dlg = ProgressDialog(
+            self.root, title="Simulating " + (f"Step {jobs[0][0] + 1}" if n == 1
+                                              else f"{n} Steps'") + " Cutting Load")
+        results = []
 
-        def _finish(trace=None, error=None, cancelled=False):
+        def _finish(error=None, cancelled=False):
             self._load_simulating = False
-            if error is not None or cancelled:
-                self.path_colour_var.set(PATH_COLOUR_PLAIN)
-            else:
+            for key, trace, feed_key, schedule in results:
                 self._load_traces[key] = trace
-                while len(self._load_traces) > _LOAD_TRACES_KEPT:
-                    del self._load_traces[next(iter(self._load_traces))]
+                if feed_key is not None:
+                    self._keep_feed_schedule(feed_key, schedule)
+            while len(self._load_traces) > _LOAD_TRACES_KEPT:
+                del self._load_traces[next(iter(self._load_traces))]
+            for i, tp, *_, feed in jobs:
+                if (feed is not None and i < len(self.toolpaths)
+                        and self.toolpaths[i] is tp):
+                    self._show_step_stats(i, self.steps[i], tp)
             if error is not None:
                 dlg.close(f"Error: {error}", keep_open=True)
                 messagebox.showerror("Simulation error", str(error))
             else:
                 dlg.close("Cancelled." if cancelled else "Completed.", dismiss=True)
-            self._render()
+            done(error is None and not cancelled)
 
         def _worker():
             try:
-                trace = cutting_load.simulate_load(
-                    tp, meta['tool'], meta['stock_mm'], meta['origin'],
-                    meta['max_depth_mm'],
-                    prior_codes=prior.result_u16 if prior is not None else None,
-                    prior_alpha=prior.alpha_u16 if prior is not None else None,
-                    progress=dlg.report, make_room=self._erosion_cache.make_room,
-                    **args)
+                for j, (idx, tp, prior, key, args, feed) in enumerate(jobs):
+                    def progress(pct, msg="", j=j, idx=idx):
+                        dlg.report((j * 100.0 + pct) / n,
+                                   f"Step {idx + 1}: {msg}" if msg and n > 1 else msg)
+                    meta = tp.metadata
+                    trace = cutting_load.simulate_load(
+                        tp, meta['tool'], meta['stock_mm'], meta['origin'],
+                        meta['max_depth_mm'],
+                        prior_codes=prior.result_u16 if prior is not None else None,
+                        prior_alpha=prior.alpha_u16 if prior is not None else None,
+                        progress=progress, make_room=self._erosion_cache.make_room,
+                        **args)
+                    feed_key = schedule = None
+                    if feed is not None:
+                        feed_key, feed_args = feed
+                        schedule = self._build_feed_schedule(trace, feed_args)
+                    results.append((key, trace, feed_key, schedule))
             except ProgressDialog.Cancelled:
                 self.root.after(0, lambda: _finish(cancelled=True))
             except Exception as exc:
                 self.root.after(0, lambda e=exc: _finish(error=e))
             else:
-                self.root.after(0, lambda: _finish(trace))
+                self.root.after(0, _finish)
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _add_load_lines(self, tp, step, trace):
+    # ------------------------------------------------------------------ #
+    #  Adaptive feed (see feed_schedule.py)
+    # ------------------------------------------------------------------ #
+    def _feed_settings(self, step):
+        """The step's FeedSettings, or None when nothing is to be slowed."""
+        s = FeedSettings(enabled=step['adaptive_feed_enabled_var'].get(),
+                         load_limit_pct=step['adaptive_load_limit_pct_var'].get(),
+                         wall_feed_pct=step['adaptive_wall_feed_pct_var'].get(),
+                         slowdown_mm=step['adaptive_slowdown_mm_var'].get())
+        if (not s.enabled or self._sideways_only(step)
+                or (s.load_limit_pct <= 0.0 and s.wall_feed_pct >= 100.0)):
+            return None
+        return s
+
+    def _feed_inputs(self, idx):
+        """(key, feed_schedule.build's arguments) of the computed step at
+        *idx*: everything its feed schedule depends on. None without
+        Adaptive feed."""
+        settings = self._feed_settings(self.steps[idx])
+        if settings is None:
+            return None
+        meta = self.toolpaths[idx].metadata
+        load_key, load_args = self._load_inputs(idx)
+        args = {'settings': settings, 'meta': meta, 'ramp': load_args['ramp'],
+                'accel': self._settings['accel_mm_s2']}
+        return (*load_key, repr(settings), meta['feed_rate'], meta['plunge_rate'],
+                args['accel']), args
+
+    @staticmethod
+    def _build_feed_schedule(trace, args):
+        """The FeedSchedule for *trace*; None for a path without feed moves."""
+        if trace is None:
+            return None
+        meta = args['meta']
+        return feed_schedule.build(
+            trace, args['settings'], meta['tool'],
+            cutting_load.reference_step_down(meta, trace.max_depth_of_cut),
+            meta['feed_rate'], meta['plunge_rate'], args['ramp'], args['accel'])
+
+    def _keep_feed_schedule(self, key, schedule):
+        """Store a schedule and drop those of toolpaths that are gone."""
+        self._feed_schedules[key] = schedule
+        live = {tp.compute_serial for tp in self.toolpaths if tp is not None}
+        for old in [k for k in self._feed_schedules if k[0] not in live]:
+            del self._feed_schedules[old]
+
+    def _feed_schedule(self, idx):
+        """(FeedSchedule or None, reason) for the computed step at *idx*.
+        *reason* tells why Adaptive feed, although chosen, can't be applied
+        yet; it is None when the step's feeds are settled, by a schedule or
+        by running at full feed as set."""
+        inputs = self._feed_inputs(idx)
+        if inputs is None:
+            return None, None
+        key, args = inputs
+        if key not in self._feed_schedules:
+            load_key, _ = self._load_inputs(idx)
+            if load_key not in self._load_traces:
+                return None, self._load_job(idx)[1] or "not simulated"
+            self._keep_feed_schedule(
+                key, self._build_feed_schedule(self._load_traces[load_key], args))
+        return self._feed_schedules[key], None
+
+    def _ensure_feed_schedules(self, indices, then=None):
+        """Simulate the computed steps at *indices* whose Adaptive feed has
+        no schedule yet, draw the view again, and call *then()*. It is also
+        called when a simulation was cancelled or isn't possible, so it has
+        to check _feed_schedule."""
+        if self._load_simulating:
+            self.root.after(100, lambda: self._ensure_feed_schedules(indices, then))
+            return
+        jobs = []
+        for i in indices:
+            if (i < len(self.toolpaths) and self.toolpaths[i] is not None
+                    and self._feed_schedule(i)[1] is not None):
+                job, _ = self._load_job(i)
+                if job is not None:
+                    jobs.append(job)
+        if not jobs:
+            if then is not None:
+                then()
+            return
+        self._load_simulating = True
+
+        def done(ok):
+            if not ok:
+                self.path_colour_var.set(PATH_COLOUR_PLAIN)
+            self._render()
+            if then is not None:
+                then()
+        self._simulate_loads(jobs, done)
+
+    def _feed_info(self, idx, schedule, reason):
+        """The info line's text about the step's Adaptive feed, or ''."""
+        if reason is not None:
+            return f"\n⚠ Adaptive feed not applied: {reason}"
+        if schedule is None:
+            return ""
+        if schedule.min_feed is None:
+            return "\nAdaptive feed: nothing to slow down"
+        text = f"\nAdaptive feed: lowest {schedule.min_feed:.0f} mm/min"
+        meta = self.toolpaths[idx].metadata
+        tool = self.tool_library.find_tool(meta.get('library_tool_id') or "")
+        if tool is not None:
+            chip = feed_schedule.chip_load_mm(schedule.min_feed, meta['spindle_rpm'],
+                                              tool.flutes)
+            if chip is not None and chip < feed_schedule.MIN_CHIP_MM:
+                text += (f"\n⚠ Only {chip:.3f} mm per tooth there: below "
+                         f"{feed_schedule.MIN_CHIP_MM:g} mm the edge rubs")
+        return text
+
+    def _add_load_lines(self, tp, step, trace, schedule=None):
         """Draw *trace*'s feed moves on the 3D axes, coloured by the chosen
         quantity, with a colour bar. Follows Show cut moves / rapids and the
-        From/To scales. Returns a line of text naming the highest
-        values."""
+        From/To scales. *schedule* is the FeedSchedule for Feed rate.
+        Returns a line of text naming the highest values, or the lowest
+        feeds."""
         from mpl_toolkits.mplot3d.art3d import Line3DCollection
         meta = tp.metadata
+        feed_view = self.path_colour_var.get() == PATH_COLOUR_FEED
         cut = trace.kind == cutting_load.CUT
         visible = np.zeros(len(cut), dtype=bool)
         if self.show_cut_moves_var.get():
@@ -6213,6 +6414,17 @@ class GCodeGeneratorApp:
             vmax = _LOAD_MAX_PCT
             label = f"Cutting load (% of a full slot {step_down:.3g} mm deep)"
             unit, what = "{:.0f} %", "Peak load"
+        elif feed_view:
+            ramp = self._ramp_settings(step)
+            nominal = np.array([meta['feed_rate'], meta['feed_rate'] * ramp.feed_pct / 100.0,
+                                meta['plunge_rate'] or meta['feed_rate'], meta['feed_rate']])
+            feed = nominal[trace.kind] * schedule.vertex_factors(trace)
+            # Lines take the highest value nearby, so they are made from how
+            # far the feed lies below the highest one.
+            vmax = float(nominal.max())
+            values = vmax - feed
+            label = "Feed rate (mm/min)"
+            unit, what = "{:.0f} mm/min", "Lowest feed"
         else:
             values = trace.contact
             # Scaled to the cuts: a plunge has a wall all around it.
@@ -6222,10 +6434,14 @@ class GCodeGeneratorApp:
 
         lines, line_values = cutting_load.colour_runs(trace, values, vmax, visible=visible)
         norm = mcolors.Normalize(0.0, vmax)
+        cmap = _LOAD_CMAP
+        if feed_view:
+            line_values, values, cmap = vmax - line_values, feed, cmap.reversed()
         if lines:
-            order = np.argsort(line_values, kind='stable')     # highest on top
+            # The most critical on top.
+            order = np.argsort(-line_values if feed_view else line_values, kind='stable')
             self.ax.add_collection3d(Line3DCollection(
-                [lines[i] for i in order], colors=_LOAD_CMAP(norm(line_values[order])),
+                [lines[i] for i in order], colors=cmap(norm(line_values[order])),
                 linewidths=1.2), autolim=False)
         if self.path_colour_var.get() != PATH_COLOUR_LOAD:
             # Where the path runs into a wall, too short to see as a line.
@@ -6234,14 +6450,15 @@ class GCodeGeneratorApp:
             peaks = peaks[visible[peaks]]
             if len(peaks):
                 self.ax.scatter(*trace.points[peaks].T, s=14, depthshade=False,
-                                c=_LOAD_CMAP(norm(values[peaks])), edgecolors='none')
+                                c=cmap(norm(values[peaks])), edgecolors='none')
         bar = self.fig.colorbar(
-            plt.cm.ScalarMappable(norm, _LOAD_CMAP), ax=self.ax, shrink=0.6, pad=0.08,
+            plt.cm.ScalarMappable(norm, cmap), ax=self.ax, shrink=0.6, pad=0.08,
             extend='max' if values.max() > vmax or vmax == _LOAD_MAX_PCT else 'neither')
         bar.set_label(label, color='#aaaaaa', fontsize=8)
         bar.ax.tick_params(colors='#888888', labelsize=7)
         bar.outline.set_edgecolor('#444444')
-        peaks = [unit.format(values[part].max()) + where
+        extreme = np.min if feed_view else np.max
+        peaks = [unit.format(extreme(values[part])) + where
                  for part, where in ((visible & cut, " in cuts"),
                                      (visible & ~cut, " in ramps and plunges"))
                  if part.any()]
@@ -6252,8 +6469,8 @@ class GCodeGeneratorApp:
     # ------------------------------------------------------------------ #
     def _render_3d(self, toolpath, title, step):
         """Render the G-code tool path in 3D, its feed moves coloured by
-        kind or, with a path colour chosen, by cutting load or wall
-        contact."""
+        kind or, with a path colour chosen, by cutting load, wall contact
+        or feed rate."""
         from mpl_toolkits.mplot3d import Axes3D          # noqa: F401
 
         z_safe  = self._settings['z_safe']
@@ -6316,9 +6533,16 @@ class GCodeGeneratorApp:
 
         trace = None
         if self.path_colour_var.get() != PATH_COLOUR_PLAIN:
-            trace, notice = self._load_trace(self.steps.index(step))
+            idx, schedule = self.steps.index(step), None
+            if (self.path_colour_var.get() == PATH_COLOUR_FEED
+                    and self._feed_inputs(idx) is None):
+                notice = "Adaptive feed is off for this step (Dress-up…)"
+            else:
+                trace, notice = self._load_trace(idx)
             if trace is not None:
-                notice = self._add_load_lines(toolpath, step, trace)
+                if self.path_colour_var.get() == PATH_COLOUR_FEED:
+                    schedule, _ = self._feed_schedule(idx)
+                notice = self._add_load_lines(toolpath, step, trace, schedule)
             title += f"\n{notice}"
         if trace is not None:
             # Muted, so that only the load stands out.

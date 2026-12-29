@@ -6,7 +6,7 @@ The central idea is an **adaptive multi-step workflow**. This allows multiple cu
 
 A depth map holds one height per point, so it can't describe an overhang. For STL sources, the **Undercut** step goes beyond that: with a cutter whose head is wider than its neck (a lollipop, T-slot or dovetail cutter), it reaches sideways under overhangs that no vertical plunge can reach — see [Step / Operation / Undercut](#step--operation--undercut).
 
-Generated toolpaths can be refined with optional **tool path dress-ups**: ramp-in eases the tool into the stock with a zig-zag descent instead of a straight plunge, back-off pulls the tool away from a just-cut wall before retracting to avoid rubbing marks, arc-rounding smooths a rapid move's sharp corners so the machine doesn't have to stop twice per rapid, and — for Cutout steps only — tabs leave short uncut bridges around the perimeter so the finished part stays attached to the surrounding stock. Each step has its own dress-up settings, configured via the **Dress-up…** button on that step's tab; a newly added step inherits the dress-up settings of the step it was added after.
+Generated toolpaths can be refined with optional **tool path dress-ups**: ramp-in eases the tool into the stock with a zig-zag descent instead of a straight plunge, back-off pulls the tool away from a just-cut wall before retracting to avoid rubbing marks, arc-rounding smooths a rapid move's sharp corners so the machine doesn't have to stop twice per rapid, adaptive feed slows the tool down where a load simulation finds high cutting load or a wall hit, and — for Cutout steps only — tabs leave short uncut bridges around the perimeter so the finished part stays attached to the surrounding stock. Each step has its own dress-up settings, configured via the **Dress-up…** button on that step's tab; a newly added step inherits the dress-up settings of the step it was added after.
 
 A set of visualization modes supports strategy planning. In addition to the 3D toolpath preview, available views include the simulated surface after each step, the material not removed by a step, regions inaccessible to the tool geometry, and a binary processing mask showing which areas the current gating configuration will cut. These views, together with the estimated machining time for each step, allow users to optimize the cutting strategy for a particular depth map.
 
@@ -393,7 +393,7 @@ Undercut shows no step-down field here. Its level spacing is the
 
 #### Step / Dress-up
 
-The **Dress-up…** button on each step's tab opens that step's tool path dress-up settings. Ramp-in, back-off, and arc-rounding are optional, off-by-default G-code refinements that only change how the tool travels between cuts — the cut geometry itself is unaffected; see [G-code generation](#g-code-generation) for how they fit into path emission. Tabs is the exception: available only for Cutout steps, it changes the cut geometry itself, applied earlier in the Cutout pipeline rather than at G-code emission time — see [Cutout Pipeline](#cutout-pipeline). Dress-up settings are per-step: a newly added step inherits the settings of the step that was current when it was added, and different steps (e.g. a roughing pass vs. a finishing pass) can use different dress-up configurations.
+The **Dress-up…** button on each step's tab opens that step's tool path dress-up settings. Ramp-in, back-off, arc-rounding and adaptive feed are optional, off-by-default G-code refinements that only change how the tool travels between cuts, or how fast it cuts — the cut geometry itself is unaffected; see [G-code generation](#g-code-generation) for how they fit into path emission. Tabs is the exception: available only for Cutout steps, it changes the cut geometry itself, applied earlier in the Cutout pipeline rather than at G-code emission time — see [Cutout Pipeline](#cutout-pipeline). Dress-up settings are per-step: a newly added step inherits the settings of the step that was current when it was added, and different steps (e.g. a roughing pass vs. a finishing pass) can use different dress-up configurations.
 
 Undercut steps don't use ramp-in or back-off: their checkboxes are greyed out and, if set, ignored. Both move the tool sideways along the cut while it rises, and under an overhang that could hit the part. Arc-rounding still applies, since it only rounds corners at safe height.
 
@@ -422,7 +422,17 @@ A path can start with a near-vertical plunge of its own (at least 75° steep), a
 | Arc radius | Requested corner radius, in mm. Automatically reduced when there isn't enough room — e.g. a shallow cut, a short rapid, or a small safe height — and never exceeds the safe height (a global machine parameter, set under File → Settings), since a corner's lateral sweep is only safe above the stock surface. |
 | Arc feed | Literal feedrate commanded on the arc's G1 moves, in mm/min. |
 
-**Tabs** — leaves short, uncut bridges around the perimeter of a Cutout step's closed cutting loop, so the finished part stays attached to the surrounding stock. Unlike the three dress-ups above, tabs change the cut geometry itself rather than just how the tool travels between cuts — see [Cutout Pipeline](#cutout-pipeline). Available only for Cutout steps; greyed out (but still editable/persisted) for every other algorithm.
+**Adaptive feed** — lowers the feed rate where a [simulation of the cut](#cutting-load-simulation) finds the tool loaded most: where the cutting load is above a limit, and before the tool runs into a wall, such as the dead end of a slot. The path stays the same. It applies to cuts, ramp-ins and back-offs, always in % of the cutting feed. A ramp-in runs at the lower of its own Ramp feed rate and the adaptive feed; the two reductions don't add up (a Ramp feed rate above 100 % is held to the cutting feed). Vertical plunges keep the plunge rate. Where both rules apply, the lower feed counts. See [Adaptive feed](#adaptive-feed) for how the feed is derived.
+
+| Parameter | Description |
+|---|---|
+| Load limit | Highest cutting load at full feed, in % of a full tool-width slot, the unit of the [Cutting load](#view-menu) path colour. Above it, the feed falls so that load × feed stays at the limit. Default 75: a slot runs at 70 % feed, a 50 % stepover at full feed. In Level Clearing the load hardly exceeds 100, so a limit of 100 or more changes little. 0 = off. |
+| Feed at wall hits | Feed where a cut runs into a wall (the dots of the [Wall contact](#view-menu) path colour), in % of the cutting feed. Default 40. 100 = off. |
+| Slow-down distance | How far before a wall hit the reduced feed starts, in mm, plus the distance the machine needs for braking. Default 2. |
+
+The defaults are starting values, not derived from a force calculation; test them on your machine. The simulation runs after computing the step, after changing the settings, or at export if it's still missing. The step's info line then shows the lowest feed, and a warning if it leaves less than 0.02 mm per tooth, where the edge rubs instead of cutting (only for a step linked to a library tool, with a spindle speed). If the simulation was cancelled or isn't possible, the info line says so and export asks before writing the step at full feed. Not available for Undercut steps.
+
+**Tabs** — leaves short, uncut bridges around the perimeter of a Cutout step's closed cutting loop, so the finished part stays attached to the surrounding stock. Unlike the dress-ups above, tabs change the cut geometry itself rather than just how the tool travels between cuts — see [Cutout Pipeline](#cutout-pipeline). Available only for Cutout steps; greyed out (but still editable/persisted) for every other algorithm.
 
 | Parameter | Description |
 |---|---|
@@ -486,7 +496,7 @@ Adding an STL as an additional source (via a source tab's **Add Source** button,
 
 These settings are saved with the project, and opening a project restores them. **Save as Default** saves the dialog's current values as the user-wide defaults, which apply at startup and to every **New Project**. They're stored in `%APPDATA%\bm2gcode\machine_defaults.json` on Windows and in `~/.config/bm2gcode/machine_defaults.json` elsewhere. **Use Defaults** loads the saved defaults into the dialog, for example to update an older project; they take effect when you click OK. Until defaults are saved, the built-in values are used. If the file can't be read, it is renamed to `machine_defaults.json.bak`, a warning is shown, and the built-in values are used instead. A project file that lacks a setting gets it from the defaults.
 
-Tool path dress-ups (ramp-in, back-off, arc-rounding) are configured per step instead, via the **Dress-up…** button on each step's tab — see [Step / Dress-up](#step--dress-up) above.
+Tool path dress-ups (ramp-in, back-off, arc-rounding, adaptive feed) are configured per step instead, via the **Dress-up…** button on each step's tab — see [Step / Dress-up](#step--dress-up) above.
 
 ---
 
@@ -581,7 +591,9 @@ The first time the overlay is shown for an STL source, its mesh is read for the 
 - **Cutting load** — how much material the tool removes per mm of travel, in % of a full tool-width slot at the step's step-down (for Level Clearing, its largest level spacing; without a step-down, the deepest cut found, which the colour bar names). A 50 % stepover reads about 50 %; corners, first passes and narrowing regions read higher. Ramps and plunges count at their own feed.
 - **Wall contact** — how much of the material standing around it the tool would touch if it bent sideways by the Tool deflection set in [Settings](#file-menu), in mm³. It is steady along a wall, grows with the wall's height, and peaks where the tool runs into the end of a slot, which Cutting load doesn't show. A dot marks where a cut runs into a wall, such as a slot end or a tight inside corner, at any depth: contact at least doubles within 1 mm of path, then halves again within 3 mm or the cut ends. It must also reach three times the contact of a straight wall of the same height, and at least that of a straight wall one step-down high, so following a wall gives no dots.
 
-The first time a step is shown this way, its path is simulated; the title then gives the highest values. Show cut moves, Show rapids and the From/To scales apply as usual. Not available for Undercut steps, or while an earlier step has been recomputed since. Neither changes the G-code. See [Cutting load simulation](#cutting-load-simulation).
+- **Feed rate** — the feed in mm/min that the G-code runs at with the step's [Adaptive feed](#step--dress-up) dress-up, with the same dots as Wall contact. Cutting load and Wall contact always show the path at its programmed feeds.
+
+The first time a step is shown this way, its path is simulated; the title then gives the highest values, or the lowest feeds. Show cut moves, Show rapids and the From/To scales apply as usual. Not available for Undercut steps, or while an earlier step has been recomputed since. The colours themselves don't change the G-code. See [Cutting load simulation](#cutting-load-simulation).
 
 **Theme** switches the window between **Dark** (the default) and **Light**. The choice is a user-wide preference, kept in `appearance.json` next to the tool library. It needs the optional `sv-ttk` package; without it the menu is disabled and the light `clam` theme is used. The view itself keeps its dark background in either theme.
 
@@ -936,6 +948,18 @@ The 3D path colours Cutting load and Wall contact come from moving the tool alon
 
 Limits: the tool itself is taken as rigid, so Wall contact shows where bending would matter, not how much force results. Chip packing, chatter and flute length are not modelled. Walls left by the previous step are accurate to about one canvas pixel. A plunge has a wall all around it, so its contact can exceed the colour scale, which follows the cuts. Ball and V-Bit tools always touch the groove they cut, so their contact never falls to zero. A plunge loads the tool along its axis and compares only roughly with a sideways cut.
 
+#### Adaptive feed
+
+The [Adaptive feed](#step--dress-up) dress-up turns the simulated load into a share of the cutting feed along the path, one value per 0.25 mm:
+
+1. **Load.** Share = limit / load where the load at the cutting feed is above the limit, rounded down to a multiple of 10 %. Up to 5 % above the limit is accepted, since the simulation itself scatters by that much.
+2. **Wall hits.** From the slow-down distance before each hit until the contact has halved, at most 3 mm after it. A slow-down never reaches back across a rapid.
+3. **Ramps.** A ramp-in runs at the lower of this feed and its Ramp feed rate.
+4. **Braking.** Every reduced feed starts earlier by (v² − v_low²) / 2a, with a the acceleration from [Settings](#file-menu), so the tool is slow in time whether or not the controller looks ahead.
+5. **Tidying.** Faster stretches shorter than 1 mm take the higher of the feeds next to them.
+
+G-code moves are split where the feed changes; the run-time estimate includes it. Limits: a lower feed reduces force and bending, but not the engagement or the depth of cut, and force falls less than in proportion to the feed. A very low feed makes the edge rub and heat up. The feed is never raised, and the rule for wall hits was tuned with end mills.
+
 #### G-code generation
 
 Iterates over the ordered segments. Consecutive segments whose endpoints touch are joined as G1 feed moves. Gaps trigger a retract (G0 to safe height), a rapid to the next entry XY position, and a plunge (G1 to entry Z). Three optional per-step dress-ups (see [Step / Dress-up](#step--dress-up), off by default) modify this base behaviour without changing the underlying cut geometry:
@@ -944,7 +968,7 @@ Iterates over the ordered segments. Consecutive segments whose endpoints touch a
 - **Back off before retract** inserts a short move away from the wall just cut, immediately before each retract. It retraces the just-cut path's XY footprint backwards (across as many prior moves as needed to cover the distance), emitted as G1 X/Y/Z moves whose Z rises at 45° but is never lower than the path's own Z at that XY — so every waypoint sits directly above a position the tool already occupied.
 - **Arc-round rapid corners** replaces the retract → traverse → plunge rapid's two sharp 90° corners with tangent arcs sized to the available clearance (never exceeding the safe height), so both corners always share one radius. The arc's waypoints are emitted as G1 moves at its own configured feed (rather than G0), since G0 doesn't guarantee coordinated linear interpolation between waypoints on every controller — G1 is what makes the polyline actually trace the intended arc instead of a per-axis independent rapid.
 
-The fourth per-step dress-up, **Tabs**, isn't part of this stage at all — it modifies the cut geometry itself, earlier in the Cutout pipeline (see [Cutout Pipeline](#cutout-pipeline)), so by the time G-code generation runs, a tab is already just an ordinary Z change baked into the segments like any other.
+The **Tabs** dress-up isn't part of this stage at all — it modifies the cut geometry itself, earlier in the Cutout pipeline (see [Cutout Pipeline](#cutout-pipeline)), so by the time G-code generation runs, a tab is already just an ordinary Z change baked into the segments like any other.
 
 The preamble and postamble are injected verbatim. A comment header records tool profile, work area dimensions, estimated run time, cut distance, and rapid distance. Vertical descents (plunges, and same-XY descending moves inside a cut) use the step's Plunge rate when it is > 0. When a step's Spindle speed is > 0 and differs from the last speed emitted in the file, its body starts with `S<rpm>` and, if the spin-up dwell is > 0, `G4 P<seconds>`; the run-time estimate includes both the plunge rate and the dwell.
 
