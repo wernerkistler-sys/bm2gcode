@@ -4,7 +4,7 @@ Dec 29, 2026 · @Werner
 
 ## Summary
 
-End mills break at load peaks, not under steady load. A 6 mm HSS end mill roughing hardwood broke three times: twice in a ramp and once at the dead end of a slot that narrowed to tool width. In each case a short spike in engagement, chip packing or deflection did the damage, not the nominal feed and speed.
+End mills break when peak or cyclic bending loads exceed what the tool and its clamp can take. A 6 mm HSS end mill roughing hardwood broke three times: twice in a ramp and once at the dead end of a slot that narrowed to tool width. The slot failure’s break surface, a narrow fatigue ring around the shank just inside the collet, shows rotating-bending fatigue at high load. The sustained side load of the full-width slot drove the cycles, and fretting at the collet’s front edge started the cracks.
 
 Two complementary CAM approaches keep these peaks down:
 
@@ -29,7 +29,7 @@ Most peaks happen where the engagement or the chip situation changes abruptly. N
 | Chip packing in closed slots | Chips recut and jam; force can spike within one turn | Burnt, packed flutes |
 | Chatter from long stickout | Fatigue cracks grow until the next spike breaks the bit | Screeching; a smooth flat area on the break surface |
 
-HSS adds to the risk: it is about a third as stiff as carbide, softens above about 550–600 °C and dulls quickly in hardwood. A 28 mm stickout (almost 5 × D) makes deflection and chatter worse, because stiffness falls with the cube of the length.
+HSS adds to the risk: it is about a third as stiff as carbide, softens above about 550–600 °C and dulls quickly in hardwood. A 28 mm stickout (almost 5 × D) makes deflection and chatter worse, because stiffness falls with the cube of the length. The clamp is the other weak point: the bending moment is largest at the collet face, and micro-slip between shank and collet at its front edge (fretting) can lower fatigue strength by half or more.
 
 ## Approach 1: adapting the toolpath
 
@@ -148,8 +148,9 @@ These measures work alongside both approaches and are the only levers where the 
 - **Plunging:** use a drill or plunge-capable bit, a starter hole, or peck-plunging instead of plunging with an end mill.
 - **Chip clearing:** blow air or use vacuum, aimed into slot ends.
 - **Tool choice:** 2-flute, center-cutting, high-helix bits; bits sold for aluminium suit wood well. Carbide upcut bits for wood stay sharp longer and deflect much less than HSS.
-- **Setup:** keep stickout as short as possible (when it can’t be shortened, take shallower passes rather than lowering RPM), use a clean collet of the correct size, check runout and clamp the workpiece close to the cut.
-- **Diagnostics:** a smooth flat area beside a rough one on the break surface indicates fatigue from chatter; blueing indicates heat; packed, burnt flutes indicate chip packing.
+- **Setup:** keep stickout as short as possible (when it can’t be shortened, take shallower passes rather than lowering RPM), check runout at the shank and the tip, and clamp the workpiece close to the cut.
+- **Clamping:** use a new, good-quality collet of exactly the shank size, clean the taper, collet and nut, insert the shank at least about two-thirds of the collet length (flutes outside), and tighten the nut to the manufacturer's torque. A worn, bell-mouthed collet grips only further in and lets the shank pivot on its front edge. Where possible, use a tool whose shank is larger than its cutter: an 8 mm shank lowers the bending stress at the clamp to about 42% of a 6 mm one, since stress scales with the cube of the diameter.
+- **Diagnostics:** a smooth, often shiny zone beside a rough grey one on the break surface indicates fatigue: the crack grew slowly and its faces rubbed each cycle, then the rest broke at once by overload. A narrow ring all around the edge means rotating bending at high load, with cracks starting around the whole circumference. A flat break points to bending, a 45° or spiral one to torsion. A break in the shank inside the collet points to the clamp; look for dark or polished fretting bands on the shank. Blueing indicates heat; packed, burnt flutes indicate chip packing.
 
 ## Implementation roadmap
 
