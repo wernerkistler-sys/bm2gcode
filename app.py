@@ -49,7 +49,7 @@ _LOAD_TRACES_KEPT = 4      # simulated load traces kept, see _load_trace
 
 from constants import (
     TOOL_PROFILES, RASTER_DIRECTIONS, POCKET_PATTERNS,
-    CUT_DIRECTIONS, UNDERCUT_OPEN_MODES, ALGORITHMS,
+    CUT_DIRECTIONS, SCALLOP_STARTS, UNDERCUT_OPEN_MODES, ALGORITHMS,
     ALGORITHM_FAMILY, DEFAULTS, REG_HOLE_PATTERNS, DIAG_DIRECTIONS, LAYER_MIRRORS,
     STEP_PEAK_BYTES_PER_PX, STEP_PEAK_BYTES_PER_PX_DEFAULT,
     DEFAULT_PREAMBLE, DEFAULT_POSTAMBLE, BLEND_MODES,
@@ -81,6 +81,7 @@ from tool import Tool, UNDERCUT_PROFILES, tool_code
 from erosion_cache import ErosionCache
 import staleness
 import view_raster
+from scallop import compute_scallop_toolpath, scallop_region
 from undercut import compute_undercut_toolpath, prepare_gaps
 from tool_library import (ToolLibrary, cutting_for, step_values_from, sync_state,
                           update_cutting_from_step, tool_from_step, format_value,
@@ -1487,7 +1488,22 @@ class GCodeGeneratorApp:
         contour_lateral_tol.pack(fill=tk.X, pady=2)
         step['contour_lateral_tol'] = contour_lateral_tol
 
-        # ── Depth band (Raster Scan, Contour, Undercut) ────────────────
+        # ── Scallop-only op controls (hidden unless Scallop algorithm) ──
+        scallop_frame = ttk.Frame(operation_lf)
+        step['scallop_frame'] = scallop_frame
+        scallop_start_row = ttk.Frame(scallop_frame)
+        scallop_start_row.pack(fill=tk.X, pady=2)
+        ttk.Label(scallop_start_row, text="Start from").pack(side=tk.LEFT)
+        scallop_start_var = tk.StringVar(value=DEFAULTS["step_scallop_start"])
+        step['scallop_start_var'] = scallop_start_var
+        ttk.Combobox(scallop_start_row, textvariable=scallop_start_var,
+                     values=SCALLOP_STARTS, state="readonly", width=22
+                     ).pack(side=tk.RIGHT)
+        step['scallop_start_depth'] = DepthEntry(
+            scallop_frame, "Start depth", DEFAULTS["step_scallop_start_depth_pct"],
+            max_depth_fn=self._max_depth_mm)
+
+        # ── Depth band (Raster Scan, Contour, Scallop, Undercut) ───────
         # One widget, packed by _refresh_layout into whichever frame holds
         # the algorithm's depth controls (pack in_= works because every
         # such frame is a descendant of operation_lf).
@@ -1819,7 +1835,7 @@ class GCodeGeneratorApp:
             elif family == "Undercut":
                 step['z_range'].pack(in_=step['operation_lf'], fill=tk.X, pady=2,
                                      after=step['undercut_z_increment'])
-            elif family == "Raster Scan":
+            elif family in ("Raster Scan", "Scallop"):
                 step['z_range'].pack(in_=step['gating_frame'], fill=tk.X, pady=2,
                                      after=step['threshold'])
             else:
@@ -1860,6 +1876,9 @@ class GCodeGeneratorApp:
                 step['undercut_z_increment'].pack_forget()
                 step['undercut_min_overhang'].pack_forget()
                 step['undercut_open_row'].pack_forget()
+            if family != "Scallop":
+                step['scallop_frame'].pack_forget()
+            if family not in ("Undercut", "Scallop"):
                 if not step['raster_offset'].winfo_manager():
                     step['raster_offset'].pack(fill=tk.X, pady=2, after=step['stepover'])
                 if not step['raster_dir_row'].winfo_manager():
@@ -1918,6 +1937,36 @@ class GCodeGeneratorApp:
                 step['cut_dir_row'].pack(fill=tk.X, pady=2, after=step['contour_frame'])
                 step['vbit_angle'].set_state("normal")
                 step['cutout_frame'].pack_forget()
+            elif family == "Scallop":
+                # Raster's Step-over and Process Region, with its own ring
+                # start instead of a scan direction; one pass, so Max
+                # step-down is only checked against.
+                for key in ('vcarve_frame', 'contour_frame', 'cutout_frame',
+                            'min_fw', 'max_fw', 'raster_final_stepdown',
+                            'pocket_boundary_offset', 'raster_offset',
+                            'raster_dir_row'):
+                    step[key].pack_forget()
+                step['profile_cb'].config(state="readonly", values=_RASTER_PROFILES)
+                if profile not in _RASTER_PROFILES:
+                    step['profile_var'].set("Ball")
+                if profile == "V-Bit":
+                    step['vbit_frame'].pack(fill=tk.X, after=step['diameter'])
+                    step['stepdown'].pack(fill=tk.X, pady=2, after=step['vbit_frame'])
+                else:
+                    step['vbit_frame'].pack_forget()
+                    step['stepdown'].pack(fill=tk.X, pady=2, after=step['diameter'])
+                step['extra_offset'].pack(fill=tk.X, pady=2, after=step['stepdown'])
+                step['raster_frame'].pack(fill=tk.X, after=step['alg_row'])
+                step['scallop_frame'].pack(fill=tk.X, after=step['raster_frame'])
+                if step['scallop_start_var'].get() == "Depth contour":
+                    step['scallop_start_depth'].pack(fill=tk.X, pady=2)
+                else:
+                    step['scallop_start_depth'].pack_forget()
+                step['cut_dir_row'].pack(fill=tk.X, pady=2, after=step['scallop_frame'])
+                step['gating_frame'].pack(fill=tk.X, after=step['cut_dir_row'])
+                step['gating_region_row'].pack(fill=tk.X, pady=(0, 4), before=step['threshold'])
+                step['tsp_frame'].pack(fill=tk.X, after=step['gating_frame'])
+                step['vbit_angle'].set_state("normal")
             elif family == "Level Clearing":
                 # Contour's level controls (without Lateral tolerance) over
                 # Pocket's infill controls; no Process Region, like Pocket.
@@ -2095,11 +2144,12 @@ class GCodeGeneratorApp:
             locked = ((family != "V-Carving") or alg == "V-Carving (Hybrid)") \
                      and step['cut_dir_var'].get() != "Either"
             step['tsp_2opt_cb'].config(state="disabled" if locked else "normal")
-            # Contour orders its rings along the contour graph, and Pocket
+            # Contour orders its rings along the contour graph, Scallop each
+            # ring after the one it is measured from, and Pocket
             # and Level Clearing use their scan pattern's own ordering
             # (_order_zigzag_pass, or for Onion Skin _order_onion_pass
             # along each region's level graph), never 2-opt.
-            if alg == "Contour" or family in ("Pocket", "Level Clearing"):
+            if alg == "Contour" or family in ("Scallop", "Pocket", "Level Clearing"):
                 step['tsp_2opt_cb'].pack_forget()
             elif not step['tsp_2opt_cb'].winfo_manager():
                 step['tsp_2opt_cb'].pack(anchor=tk.W, pady=2, before=step['avoid_air_cb'])
@@ -2151,6 +2201,7 @@ class GCodeGeneratorApp:
             le.committed_var.trace_add("write", lambda *_: self._sync_reghole_fields(step))
         cut_dir_var.trace_add("write", _refresh_layout)
         dir_var.trace_add("write", _refresh_layout)
+        scallop_start_var.trace_add("write", _refresh_layout)
 
         def _on_overhang_filter_changed(*_):
             # The Show overhangs overlay shows the gaps this step's Min.
@@ -2277,6 +2328,8 @@ class GCodeGeneratorApp:
         step['contour_z_increment'].set(DEFAULTS["step_contour_z_increment"])
         step['contour_adaptive_var'].set(bool(int(DEFAULTS["step_contour_adaptive"])))
         step['contour_lateral_tol'].set(DEFAULTS["step_contour_lateral_tol"])
+        step['scallop_start_var'].set(DEFAULTS["step_scallop_start"])
+        step['scallop_start_depth'].set_value(DEFAULTS["step_scallop_start_depth_pct"], '%')
         step['undercut_z_increment'].set(DEFAULTS["step_undercut_z_increment"])
         step['undercut_open_var'].set(DEFAULTS["step_undercut_open"])
         step['undercut_min_overhang'].set(DEFAULTS["step_undercut_min_overhang"])
@@ -3613,6 +3666,8 @@ class GCodeGeneratorApp:
             'contour_z_increment':  step['contour_z_increment'].get(),
             'contour_adaptive':     step['contour_adaptive_var'].get(),
             'contour_lateral_tol':    step['contour_lateral_tol'].get(),
+            'scallop_start':        step['scallop_start_var'].get(),
+            **self._depth_field_values('scallop_start_depth', step['scallop_start_depth']),
             'undercut_z_increment': step['undercut_z_increment'].get(),
             'undercut_open':        step['undercut_open_var'].get(),
             'undercut_min_overhang': step['undercut_min_overhang'].get(),
@@ -3691,6 +3746,11 @@ class GCodeGeneratorApp:
         step['contour_z_increment'].set(d.get('contour_z_increment', DEFAULTS['step_contour_z_increment']))
         step['contour_adaptive_var'].set(bool(d.get('contour_adaptive', False)))
         step['contour_lateral_tol'].set(d.get('contour_lateral_tol', DEFAULTS['step_contour_lateral_tol']))
+        scallop_start = d.get('scallop_start', DEFAULTS['step_scallop_start'])
+        step['scallop_start_var'].set(scallop_start if scallop_start in SCALLOP_STARTS
+                                      else DEFAULTS['step_scallop_start'])
+        self._load_depth_field(step['scallop_start_depth'], d, 'scallop_start_depth',
+                               DEFAULTS['step_scallop_start_depth_pct'])
         # Projects without the field took an Undercut step's level spacing
         # from Max step-down.
         step['undercut_z_increment'].set(d.get(
@@ -4580,6 +4640,20 @@ class GCodeGeneratorApp:
                 'cut_direction':       step['cut_dir_var'].get(),
                 'z_range':             self._step_z_range(step),
             })
+        elif algorithm == "Scallop":
+            tool     = self._step_tool(step)
+            params.update({
+                'tool':                tool,
+                'step_mm':             tool.diameter_mm * float(step['stepover'].get()) / 100.0,
+                'start_depth_mm':      (step['scallop_start_depth'].fraction() * max_depth
+                                        if step['scallop_start_var'].get() == "Depth contour"
+                                        else None),
+                'max_step_down_mm':    float(step['stepdown'].get()),
+                'cut_direction':       step['cut_dir_var'].get(),
+                'gating_mode':         step['gating_mode_var'].get(),
+                'work_surface_tol':    threshold_mm / max_depth if max_depth else 0.0,
+                'z_range':             self._step_z_range(step),
+            })
         elif ALGORITHM_FAMILY[algorithm] == "Level Clearing":
             tool     = self._step_tool(step)
             stepover = float(step['stepover'].get())
@@ -4751,14 +4825,16 @@ class GCodeGeneratorApp:
     def _step_reads_prior(params):
         """Whether the cuts of the step with *params* read the previous
         step's toolpath: a Process Region other than the full or changed
-        depth map, or Contour's Avoid air. Every other step reads it only
-        into its own result map."""
+        depth map, or Contour's or Scallop's Avoid air. Every other step
+        reads it only into its own result map."""
         algorithm = params['algorithm']
         family = ALGORITHM_FAMILY[algorithm]
         if algorithm == "Contour" or family == "Level Clearing":
             return bool(params['avoid_air'])
         if algorithm == "Cutout" or family in ("Undercut", "Registration Holes", "Pocket"):
             return False
+        if algorithm == "Scallop" and params['avoid_air']:
+            return True
         return params['gating_mode'] not in ("Full depth map", GATING_DEPTH_MAP_CHANGE)
 
     def _step_fingerprint(self, step):
@@ -4805,6 +4881,19 @@ class GCodeGeneratorApp:
                 params['eff_width_mm'], params['eff_height_mm'],
                 params['extra_offset_mm'], params['source_visibility'])
 
+    @staticmethod
+    def _gating_reference(gating_mode, prev_result, prev_accessible, prior_depth_map):
+        """(prior_reference, subtract_unaccessible) of a Process Region mode,
+        as the gated algorithms take them."""
+        if gating_mode == GATING_DEPTH_MAP_CHANGE:
+            return (depth_map_change_reference(prior_depth_map)
+                    if prior_depth_map is not None else None), False
+        return {"Residual from prior step":   (prev_result, False),
+                "Inaccessible by prior tool": (prev_accessible, False),
+                "Reachable residual":         (prev_result, True),
+                "Reachable inaccessible":     (prev_accessible, True),
+                }.get(gating_mode, (None, False))
+
     def _compute_step_work(self, step, params, progress_fn, prev_tp, depth_map, n_grey_levels,
                            prior_depth_map=None):
         """Synchronous algorithm computation — call from a background thread.
@@ -4833,26 +4922,8 @@ class GCodeGeneratorApp:
         erosion_cache_key = self._erosion_cache_key(params)
 
         if ALGORITHM_FAMILY[algorithm] == "V-Carving":
-            gating_mode = params['gating_mode']
-            if gating_mode == GATING_DEPTH_MAP_CHANGE:
-                prior_reference       = (depth_map_change_reference(prior_depth_map)
-                                         if prior_depth_map is not None else None)
-                subtract_unaccessible = False
-            elif gating_mode == "Residual from prior step":
-                prior_reference       = prev_result
-                subtract_unaccessible = False
-            elif gating_mode == "Inaccessible by prior tool":
-                prior_reference       = prev_accessible
-                subtract_unaccessible = False
-            elif gating_mode == "Reachable residual":
-                prior_reference       = prev_result
-                subtract_unaccessible = True
-            elif gating_mode == "Reachable inaccessible":
-                prior_reference       = prev_accessible
-                subtract_unaccessible = True
-            else:
-                prior_reference       = None
-                subtract_unaccessible = False
+            prior_reference, subtract_unaccessible = self._gating_reference(
+                params['gating_mode'], prev_result, prev_accessible, prior_depth_map)
             return compute_vcarve_toolpath(
                 depth_map             = depth_map,
                 n_grey_levels         = n_grey_levels,
@@ -4909,6 +4980,35 @@ class GCodeGeneratorApp:
             )
             tp.metadata['warnings'] = warnings + tp.metadata.get('warnings', [])
             return tp
+        elif algorithm == "Scallop":
+            prior_reference, subtract_unaccessible = self._gating_reference(
+                params['gating_mode'], prev_result, prev_accessible, prior_depth_map)
+            return compute_scallop_toolpath(
+                depth_map             = depth_map,
+                n_grey_levels         = n_grey_levels,
+                tool                  = params['tool'],
+                step_mm               = params['step_mm'],
+                max_depth             = params['max_depth'],
+                width_mm              = params['eff_width_mm'],
+                height_mm             = params['eff_height_mm'],
+                start_depth_mm        = params['start_depth_mm'],
+                origin                = params['origin'],
+                feed_rate             = params['feed_rate'],
+                work_surface_tol      = params['work_surface_tol'],
+                previous_result       = prev_result,
+                prior_reference       = prior_reference,
+                subtract_unaccessible = subtract_unaccessible,
+                cut_direction         = params['cut_direction'],
+                max_step_down_mm      = params['max_step_down_mm'],
+                extra_offset_mm       = params['extra_offset_mm'],
+                avoid_air             = params['avoid_air'],
+                z_safe                = self._settings['z_safe'],
+                feed_rapid            = self._settings['feed_rapid'],
+                progress              = progress_fn,
+                erosion_cache         = self._erosion_cache,
+                erosion_cache_key     = erosion_cache_key,
+                z_range               = params['z_range'],
+            )
         elif algorithm == "Contour":
             return compute_contour_toolpath(
                 depth_map        = depth_map,
@@ -5098,26 +5198,8 @@ class GCodeGeneratorApp:
                 erosion_cache_key = pocket_erosion_cache_key,
             )
         else:  # Raster
-            gating_mode = params['gating_mode']
-            if gating_mode == GATING_DEPTH_MAP_CHANGE:
-                prior_reference       = (depth_map_change_reference(prior_depth_map)
-                                         if prior_depth_map is not None else None)
-                subtract_unaccessible = False
-            elif gating_mode == "Residual from prior step":
-                prior_reference       = prev_result
-                subtract_unaccessible = False
-            elif gating_mode == "Inaccessible by prior tool":
-                prior_reference       = prev_accessible
-                subtract_unaccessible = False
-            elif gating_mode == "Reachable residual":
-                prior_reference       = prev_result
-                subtract_unaccessible = True
-            elif gating_mode == "Reachable inaccessible":
-                prior_reference       = prev_accessible
-                subtract_unaccessible = True
-            else:
-                prior_reference       = None
-                subtract_unaccessible = False
+            prior_reference, subtract_unaccessible = self._gating_reference(
+                params['gating_mode'], prev_result, prev_accessible, prior_depth_map)
             H, W      = depth_map.shape
             px_per_mm = max(W / params['eff_width_mm'],
                             H / params['eff_height_mm'])
@@ -6838,7 +6920,7 @@ class GCodeGeneratorApp:
                     mask = np.zeros_like(depth_map, dtype=bool)
                 elif (ref is None and ALGORITHM_FAMILY[algorithm] != "V-Carving"
                       and threshold_mm <= 0.0):
-                    # A Raster Scan without a Z-threshold is ungated.
+                    # Raster Scan and Scallop without a Z-threshold are ungated.
                     mask = np.ones_like(depth_map, dtype=bool)
                 elif ref is None:
                     mask = np.zeros_like(depth_map, dtype=bool)
@@ -6911,13 +6993,21 @@ class GCodeGeneratorApp:
                     _, mask = compute_vcarve_mask(
                         ref, threshold_norm, params['min_feature_width_mm'],
                         px_per_mm, params['max_feature_width_mm'])
-                else:  # Raster Scan
+                else:  # Raster Scan, Scallop
                     work_surface_tol = threshold_mm / max_depth if max_depth else 0.0
                     _, footprint = _build_kernel(params['tool'], px_per_mm, max_depth)
                     prior_mask = compute_raster_gate_mask(
                         ref, work_surface_tol, None, False, None, footprint)
                     mask = (prior_mask.astype(bool) if prior_mask is not None
                             else np.ones_like(depth_map, dtype=bool))
+
+                if algorithm == "Scallop" and params['z_range'][0] > 0.0:
+                    center_depth = level_clearing_surface(
+                        depth_map, params['tool'], px_per_mm, max_depth,
+                        params['extra_offset_mm'], self._erosion_cache,
+                        self._erosion_cache_key(params))[0]
+                    mask = scallop_region(center_depth, mask, params['z_range'],
+                                          self.n_grey_levels)
 
                 img  = mask.astype(np.float32)
                 cmap = "Greens"

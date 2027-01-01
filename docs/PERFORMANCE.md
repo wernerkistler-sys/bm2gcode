@@ -862,6 +862,29 @@ needs. For the same kind of step on 200×150 mm (22 m of path, 90 000 records,
 instead of 5 700 lines of G-code. With the default settings the estimated run
 time rises from 32.2 to 36.6 min.
 
+## Scallop
+
+Measured on 25 domes on flat ground, 100 × 100 mm, 3 mm ball, 0.3 mm
+step-over, at 4000×4000 px (16 Mpx), 12 threads, starting from a depth
+contour (975 rings, 544 ridge passes):
+
+| Stage | Time |
+|---|---|
+| Tool-centre surface | 4 s |
+| Distance field | 6 s |
+| Rings | 6 s |
+| Distance to rings, ridge and crease passes | 9 s |
+| Ordering | 2 s |
+| Links, simplification | 6 s |
+| Result | 2 s |
+| **Total** | **35 s** |
+
+Peak RSS of the whole process: 0.86 GB (about 54 B/px), so the default of
+`STEP_PEAK_BYTES_PER_PX` covers it. The start distances are computed in row
+bands; over the whole canvas at once in float64 they took the peak to 3.7 GB.
+Without numba, the distance field is solved in numpy, about three times slower
+at 400×400 px.
+
 ## Recommendations
 
 Ordered by expected payoff.

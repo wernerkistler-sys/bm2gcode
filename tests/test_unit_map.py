@@ -11,6 +11,7 @@ from scipy.ndimage import gaussian_filter, zoom
 import algorithms as A
 import unit_map
 from erosion_cache import ErosionCache
+from scallop import compute_scallop_toolpath
 from tool import Tool
 from toolpath import ToolPath
 
@@ -70,6 +71,8 @@ cases = {
     "Contour": lambda c, k: A.compute_contour_toolpath(dm, 256, ball, 1.0, 8.0, 30.0, 30.0,
                                                        progress=nop, erosion_cache=c,
                                                        erosion_cache_key=k),
+    "Scallop": lambda c, k: compute_scallop_toolpath(dm, 256, ball, 0.6, 8.0, 30.0, 30.0,
+                                                     erosion_cache=c, erosion_cache_key=k),
     "Pocket": lambda c, k: A.compute_pocket_toolpath(dm, 256, em, 1.6, 3.0, 8.0, 30.0, 30.0,
                                                      "Zig-Zag (0°)", target_z_mm=4.0,
                                                      progress=nop, erosion_cache=c,

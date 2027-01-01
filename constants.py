@@ -7,12 +7,14 @@ RASTER_DIRECTIONS = ["Horizontal", "Vertical", "Diagonal (45°)", "Diagonal (135
 POCKET_ZIGZAG     = ["Zig-Zag (0°)", "Zig-Zag (45°)", "Zig-Zag (90°)", "Zig-Zag (135°)"]
 POCKET_PATTERNS   = ["Onion Skin (Inside-Out)", "Onion Skin (Outside-In)"] + POCKET_ZIGZAG
 CUT_DIRECTIONS    = ["Either", "Climb", "Conventional"]
+# Where a Scallop step's rings start (see scallop.py).
+SCALLOP_STARTS    = ["Region edge", "Depth contour"]
 # Undercut: what to do with undercuts open below (label -> undercut.py's
 # open_undercuts mode).
 UNDERCUT_OPEN_MODES = {"Cut": "cut",
                        "Skip, back uncut": "solid",
                        "Skip, back already cut": "air"}
-ALGORITHMS        = ["Raster Scan", "Level Clearing", "Pocket", "Contour",
+ALGORITHMS        = ["Raster Scan", "Level Clearing", "Pocket", "Contour", "Scallop",
                      "V-Carving (Depth Map)",
                      "V-Carving (Sub-pixel)",
                      "V-Carving (Feature Width)",
@@ -29,6 +31,7 @@ ALGORITHMS        = ["Raster Scan", "Level Clearing", "Pocket", "Contour",
 ALGORITHM_FAMILY  = {
     "Raster Scan":               "Raster Scan",
     "Contour":                   "Contour",
+    "Scallop":                   "Scallop",
     "V-Carving (Depth Map)":     "V-Carving",
     "V-Carving (Sub-pixel)":     "V-Carving",
     "V-Carving (Feature Width)": "V-Carving",
@@ -72,7 +75,7 @@ STL_FLIP_ROTATIONS = {
 }
 BLEND_MODES       = ["Replace", "Merge high", "Merge low", "Add", "Subtract"]
 
-# Process Region modes (Raster Scan, V-Carving). GATING_DEPTH_MAP_CHANGE is
+# Process Region modes (Raster Scan, Scallop, V-Carving). GATING_DEPTH_MAP_CHANGE is
 # offered only where the step's depth map differs from the prior step's (see
 # app.py's _gating_mode_values).
 GATING_DEPTH_MAP_CHANGE = "Depth map change"
@@ -159,6 +162,9 @@ DEFAULTS = {
     "step_contour_z_increment":   "0.2", # Z increment between contour levels (mm)
     "step_contour_adaptive":      "0",   # 0 = fixed levels, 1 = adaptive CDF levels
     "step_contour_lateral_tol":   "0.0", # lateral tolerance for redundancy pruning (mm); 0 = disabled
+    # Scallop-specific defaults
+    "step_scallop_start":         "Region edge",   # see SCALLOP_STARTS
+    "step_scallop_start_depth_pct": "50.0",        # start contour's depth (% of max depth)
     # Cutout-specific defaults
     "step_cutout_depth":          "10.0", # absolute total cut-through depth (mm); typically > max_depth
     "step_cutout_stepdown":       "3.0",  # max step-down per roughing pass (mm); 0 = single pass
@@ -185,7 +191,7 @@ DEFAULTS = {
     "step_undercut_z_increment": "1.0",  # Undercut depth spacing between levels (mm)
     "step_undercut_open": "Cut",         # key of UNDERCUT_OPEN_MODES
     "step_undercut_min_overhang": "2",   # Undercut: air narrower than this many px is solid
-    # Depth band of Raster Scan, Contour and Undercut steps (% of max depth)
+    # Depth band of Raster Scan, Contour, Scallop and Undercut steps (% of max depth)
     "step_z_min_pct": "0",     # cut only below this; material above counts as removed
     "step_z_max_pct": "100",   # never cut below this
     # Path-ordering
